@@ -145,7 +145,7 @@ function Landing({ go, goAnchor, toast, onSampleReport }: { go: (p: string) => v
               </div>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 border-t border-[#E2E8F0] divide-x divide-[#E2E8F0]">
-              {[["4", "real probe tests"], ["15", "login attempts / probe"], ["~2s", "SDK handshake after boot"], ["100%", "keys burned after use"]].map(([n, l]) => (
+              {[["10+", "deep probe checks"], ["15", "login attempts / probe"], ["~2s", "SDK handshake after boot"], ["100%", "keys burned after use"]].map(([n, l]) => (
                 <div key={l} className="px-4 py-3.5 text-center"><div className="text-lg font-extrabold">{n}</div><div className="text-[11px] font-medium text-[#475569]">{l}</div></div>
               ))}
             </div>
@@ -855,6 +855,46 @@ function Report({ keyId, go, toast }: { keyId: string; go: (p: string) => void; 
               <span key={i} className="font-mono text-[11px] bg-white border border-[#E2E8F0] rounded-md px-2 py-1 text-[#475569]">{r.method} {r.path}</span>
             ))}
             {report.discoveredEndpoints.length > 14 && <span className="font-mono text-[11px] text-[#94A3B8]">+{report.discoveredEndpoints.length - 14} more</span>}
+          </div>
+        )}
+
+        {(report.executiveSummary || (report.attackChain && report.attackChain.length > 0)) && (
+          <div className="mt-5 grid lg:grid-cols-2 gap-4">
+            {report.executiveSummary && (
+              <section className="rounded-2xl border border-[#BFDBFE] bg-[#EFF6FF] p-5">
+                <h3 className="font-bold flex items-center gap-2 text-[#1D4ED8]"><Sparkles size={17} /> AI Executive Summary</h3>
+                <p className="mt-2 text-sm leading-relaxed text-[#334155]">{report.executiveSummary}</p>
+                {report.remediationOrder && report.remediationOrder.length > 0 && (
+                  <div className="mt-3">
+                    <div className="text-[11px] font-bold tracking-widest uppercase text-[#1D4ED8]">Fix in this order</div>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {report.remediationOrder.map((ref, i) => {
+                        const v = findings.find((f) => f.ref === ref);
+                        if (!v) return null;
+                        return (
+                          <button key={ref} onClick={() => { setSelectedRef(ref); setFixTab("patch"); }} className="inline-flex items-center gap-1.5 text-[11px] font-semibold bg-white border border-[#BFDBFE] text-[#1D4ED8] px-2.5 py-1 rounded-full hover:bg-[#2563EB] hover:text-white transition-colors">
+                            <span className="font-mono">{i + 1}.</span> {v.endpoint}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
+            {report.attackChain && report.attackChain.length > 0 && (
+              <section className="rounded-2xl border border-red-200 bg-red-50/50 p-5">
+                <h3 className="font-bold flex items-center gap-2 text-red-600"><Bug size={17} /> Probable Attack Chain</h3>
+                <ol className="mt-3 space-y-2.5">
+                  {report.attackChain.map((step, i) => (
+                    <li key={i} className="flex gap-2.5 text-sm text-[#334155] leading-relaxed">
+                      <span className="grid place-items-center w-6 h-6 rounded-full bg-red-500 text-white text-[11px] font-bold shrink-0 mt-0.5">{i + 1}</span>
+                      <span>{step}</span>
+                    </li>
+                  ))}
+                </ol>
+              </section>
+            )}
           </div>
         )}
 

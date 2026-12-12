@@ -61,6 +61,9 @@ export interface ScanReport {
   securityScore: number;
   discoveredEndpoints: DiscoveredRoute[];
   vulnerabilities: Vulnerability[];
+  executiveSummary?: string;
+  attackChain?: string[];
+  remediationOrder?: string[];
   passedChecks: string[];
   checksRun: number;
   aiProvider: string;

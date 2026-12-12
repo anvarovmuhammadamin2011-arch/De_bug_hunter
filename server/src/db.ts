@@ -38,6 +38,11 @@ CREATE TABLE IF NOT EXISTS audit_reports (
 // --- Migration: hash stored keys -------------------------------------------
 // Older databases stored plaintext keys. Hash them in place (keeping a
 // 14-char hint for masked display) so the secret itself never rests in the DB.
+const reportColumns = db.prepare("PRAGMA table_info(audit_reports)").all() as { name: string }[];
+for (const [col, type] of [["executive_summary", "TEXT"], ["attack_chain", "TEXT"], ["remediation_order", "TEXT"]] as const) {
+  if (!reportColumns.some((c) => c.name === col)) db.exec(`ALTER TABLE audit_reports ADD COLUMN ${col} ${type}`);
+}
+
 const columns = db.prepare("PRAGMA table_info(audit_keys)").all() as { name: string }[];
 if (!columns.some((c) => c.name === "key_hint")) {
   db.exec("ALTER TABLE audit_keys ADD COLUMN key_hint TEXT");
@@ -144,12 +149,15 @@ export function setKeyStatus(id: string, status: KeyStatus, usedAt: string | nul
 
 export function saveReport(report: ScanReportData): void {
   db.prepare(`
-    INSERT INTO audit_reports (id, audit_key_id, target_url, security_score, discovered_endpoints, vulnerabilities, passed_checks, checks_run, ai_provider, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO audit_reports (id, audit_key_id, target_url, security_score, discovered_endpoints, vulnerabilities, passed_checks, checks_run, ai_provider, created_at, executive_summary, attack_chain, remediation_order)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     report.id, report.auditKeyId, report.targetUrl, report.securityScore,
     JSON.stringify(report.discoveredEndpoints), JSON.stringify(report.vulnerabilities),
     JSON.stringify(report.passedChecks), report.checksRun, report.aiProvider, report.createdAt,
+    report.executiveSummary ?? null,
+    report.attackChain ? JSON.stringify(report.attackChain) : null,
+    report.remediationOrder ? JSON.stringify(report.remediationOrder) : null,
   );
 }
 
@@ -163,6 +171,9 @@ export function getReportByKeyId(keyId: string): ScanReportData | null {
     securityScore: r.security_score as number,
     discoveredEndpoints: JSON.parse(r.discovered_endpoints as string),
     vulnerabilities: JSON.parse(r.vulnerabilities as string),
+    executiveSummary: (r.executive_summary as string | null) ?? undefined,
+    attackChain: r.attack_chain ? (JSON.parse(r.attack_chain as string) as string[]) : undefined,
+    remediationOrder: r.remediation_order ? (JSON.parse(r.remediation_order as string) as string[]) : undefined,
     passedChecks: JSON.parse((r.passed_checks as string) || "[]"),
     checksRun: r.checks_run as number,
     aiProvider: r.ai_provider as string,

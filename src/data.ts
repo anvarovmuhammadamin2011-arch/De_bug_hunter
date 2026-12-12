@@ -53,6 +53,12 @@ export const CAPABILITY_TESTS = [
     detail: "CSP, X-Frame-Options, HSTS and wildcard-CORS inspection.",
     example: "Missing CSP + X-Frame-Options → MEDIUM",
   },
+  {
+    id: "deep",
+    label: "Deep: discovery, XSS, JWT, cookies",
+    detail: "Sensitive-path discovery, reflected-XSS payloads, weak-JWT secret cracking against a dictionary, cookie-flag and stack-trace audits over every probe response.",
+    example: "GET /.env → 200 · JWT secret recovered → HIGH",
+  },
 ];
 
 export const DOC_TABS: { id: string; label: string; install: string; code: string }[] = [

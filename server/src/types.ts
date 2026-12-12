@@ -36,7 +36,7 @@ export interface Evidence {
 
 export interface RawFinding {
   ref: string;
-  type: "rate-limit" | "broken-access" | "sqli" | "headers" | "cors" | "hsts";
+  type: "rate-limit" | "broken-access" | "sqli" | "headers" | "cors" | "hsts" | "discovery" | "xss" | "error-leak" | "jwt" | "cookie" | "fingerprint";
   title: string;
   severity: Severity;
   method: string;
@@ -66,6 +66,9 @@ export interface ScanReportData {
   securityScore: number;
   discoveredEndpoints: DiscoveredRoute[];
   vulnerabilities: Vulnerability[];
+  executiveSummary?: string;
+  attackChain?: string[];
+  remediationOrder?: string[];
   passedChecks: string[];
   checksRun: number;
   aiProvider: string;

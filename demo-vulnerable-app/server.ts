@@ -5,7 +5,19 @@
  * Port: DEMO_PORT (default 4001). The DebugHunter SDK handshakes 2s after boot.
  */
 import express from "express";
+import { createHmac } from "node:crypto";
 import { attachDebugHunter } from "../sdk/debughunter-agent.js";
+
+function b64url(input: string): string {
+  return Buffer.from(input).toString("base64url");
+}
+// Intentionally weak demo JWT: guessable secret, no exp claim.
+function demoJwt(): string {
+  const header = b64url(JSON.stringify({ alg: "HS256", typ: "JWT" }));
+  const payload = b64url(JSON.stringify({ sub: "demo-user", role: "user" }));
+  const sig = createHmac("sha256", "secret").update(`${header}.${payload}`).digest("base64url");
+  return `${header}.${payload}.${sig}`;
+}
 
 const PORT = Number(process.env.DEMO_PORT || 4001);
 const SERVER_URL = process.env.DH_SERVER_URL || "http://127.0.0.1:4000";
@@ -74,6 +86,34 @@ app.get("/api/admin/users", (_req, res) => {
 // VULN 4: orders by id with NO ownership check
 app.get("/api/orders/:id", (req, res) => {
   return res.json({ id: req.params.id, ownerId: 2077, total: 412, items: ["Trail Shoes"], address: "1 Demo Street" });
+});
+
+// VULN 5 (deep): reflected XSS — query echoed into HTML unescaped
+app.get("/api/search", (req, res) => {
+  const q = String(req.query.q ?? "");
+  res.type("html").send(`<html><body><h1>Results for: ${q}</h1><p>No results (demo)</p></body></html>`);
+});
+
+// VULN 6 (deep): verbose errors — raw stack trace returned to the client
+app.get("/api/items/:id", (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) {
+    return res.status(500).json({
+      error: "Internal Server Error",
+      stack: "Error: invalid integer value at getItem (src/routes/items.ts:42:11)\n    at Layer.handle [as handle_request] (node_modules/express/lib/router/layer.js:95:5)",
+    });
+  }
+  return res.json({ id: Number(req.params.id), name: "Demo item" });
+});
+
+// VULN 7 (deep): weak JWT — guessable secret, no exp claim
+app.get("/api/auth/demo-token", (_req, res) => {
+  return res.json({ access_token: demoJwt(), token_type: "Bearer" });
+});
+
+// VULN 8 (deep): session cookie without HttpOnly/Secure/SameSite
+app.get("/api/session", (_req, res) => {
+  res.cookie("session", "demo-session-value", { path: "/" });
+  return res.json({ ok: true });
 });
 
 app.get("/health", (_req, res) => res.json({ ok: true, app: "demo-vulnerable-app" }));

@@ -4,6 +4,9 @@ export interface AiAnalysis {
   securityScore: number;
   vulnerabilities: Vulnerability[];
   aiProvider: string;
+  executiveSummary?: string;
+  attackChain?: string[];
+  remediationOrder?: string[];
 }
 
 const PENALTY: Record<Severity, number> = { CRITICAL: 22, HIGH: 12, MEDIUM: 6, LOW: 3 };
@@ -20,6 +23,12 @@ const CWE: Record<RawFinding["type"], string> = {
   headers: "CWE-693",
   cors: "CWE-942",
   hsts: "CWE-319",
+  discovery: "CWE-200",
+  xss: "CWE-79",
+  "error-leak": "CWE-209",
+  jwt: "CWE-347",
+  cookie: "CWE-614",
+  fingerprint: "CWE-200",
 };
 
 function localVuln(f: RawFinding): Vulnerability {
@@ -66,6 +75,42 @@ function localVuln(f: RawFinding): Vulnerability {
       base.vulnerableCodeExample = `// no HSTS — helmet() not installed/configured`;
       base.patchedCode = `import helmet from 'helmet';\napp.use(helmet.hsts({ maxAge: 31536000, includeSubDomains: true }));`;
       break;
+    case "discovery":
+      base.attackVector = `Discovery probing requested GET ${ep} and received HTTP ${f.evidence.statusCodes.join(", ")} with sensitive content: ${f.evidence.responseSnippet ?? ""}`;
+      base.businessImpact = "Exposed config, API specs, metrics or source-control files hand attackers a map of your system — secrets, internal routes and versions — for targeted follow-up attacks.";
+      base.vulnerableCodeExample = `// sensitive files/endpoints are web-reachable\napp.use(express.static('public')); // contains .env, specs, metrics\napp.get('/metrics', (_req, res) => res.send(prometheusMetrics)); // no auth`;
+      base.patchedCode = `// 1) never serve config/source files from the web root\napp.use(express.static('public', { dotfiles: 'deny', index: false }));\n// 2) gate operational endpoints behind auth + network rules\nimport { requireAuth } from './middleware/auth.js';\napp.get('/metrics', requireAuth, (_req, res) => res.send(prometheusMetrics));\n// 3) in production put API docs behind auth or disable them (swagger-ui-express in dev only)`;
+      break;
+    case "xss":
+      base.attackVector = `The scanner sent ${f.evidence.payload ?? `GET ${ep}`} and the payload came back VERBATIM in the HTTP ${f.evidence.statusCodes.join(", ")} response: ${f.evidence.responseSnippet ?? ""}`;
+      base.businessImpact = "An attacker crafts a link with a malicious query; when a victim (possibly an admin) opens it, the script runs in their browser in your origin — stealing sessions/tokens and performing actions as them.";
+      base.vulnerableCodeExample = `app.get('${ep}', (req, res) => {\n  res.type('html').send(\`<h1>Results for: \${req.query.q}</h1>\`); // unescaped reflection!\n});`;
+      base.patchedCode = `import DOMPurify from 'isomorphic-dompurify';\n\napp.get('${ep}', (req, res) => {\n  const q = DOMPurify.sanitize(String(req.query.q ?? ''), { ALLOWED_TAGS: [] });\n  res.type('html').send(\`<h1>Results for: \${q}</h1>\`); // encoded text, never raw HTML\n});\n// Rule: user input is rendered as TEXT (auto-escaped by your templating),\n// never concatenated into HTML. Add a strict CSP via helmet() as defense-in-depth.`;
+      break;
+    case "error-leak":
+      base.attackVector = `Malformed input (${f.evidence.payload ?? ep}) produced HTTP ${f.evidence.statusCodes.join(", ")} containing a stack trace: ${f.evidence.responseSnippet ?? ""}`;
+      base.businessImpact = "Stack traces disclose file paths, function names, library versions and schema hints — a free roadmap that lets attackers aim the exact exploit for your stack.";
+      base.vulnerableCodeExample = `app.use((err, req, res, next) => {\n  res.status(500).json({ error: err.message, stack: err.stack }); // ← leaks internals\n});`;
+      base.patchedCode = `app.use((err, req, res, next) => {\n  console.error(err); // full detail stays server-side (logs/Sentry)\n  res.status(500).json({ error: 'Internal server error', ref: err.id });\n});\n// + validate input with zod/joi so malformed requests get a clean 400, not a 500`;
+      break;
+    case "jwt":
+      base.attackVector = `Deep analysis inspected real JWTs observed in responses (${f.evidence.payload ?? "token"}). Finding: ${f.evidence.detail ?? ""}`;
+      base.businessImpact = "A recoverable signing secret means anyone can mint tokens for any user — including admins — with arbitrary roles and expiry. Account takeover without ever knowing a password.";
+      base.vulnerableCodeExample = `const SECRET = 'secret'; // weak, guessable, committed to git?\nconst token = jwt.sign({ sub: user.id, role: user.role }, SECRET); // no exp`;
+      base.patchedCode = `import { randomBytes } from 'node:crypto';\n// ≥32 random bytes from your secret manager / env, never in code\nconst SECRET = process.env.JWT_SECRET;\nif (!SECRET || SECRET.length < 32) throw new Error('JWT_SECRET missing or too weak');\nconst token = jwt.sign({ sub: user.id, role: user.role }, SECRET, { expiresIn: '15m', algorithm: 'HS256' });\njwt.verify(token, SECRET, { algorithms: ['HS256'] }); // never accept alg=none`;
+      break;
+    case "cookie":
+      base.attackVector = `Cookie audit across probe responses found hardening gaps: ${f.evidence.detail ?? ""}`;
+      base.businessImpact = "Session cookies readable from JavaScript (missing HttpOnly) can be stolen by any XSS; without Secure they may leak over plain HTTP. One script bug becomes full session hijack.";
+      base.vulnerableCodeExample = `res.cookie('session', id); // no flags at all`;
+      base.patchedCode = `res.cookie('session', id, {\n  httpOnly: true,   // JS cannot read it\n  secure: true,     // HTTPS only\n  sameSite: 'lax',\n  path: '/',\n});`;
+      break;
+    case "fingerprint":
+      base.attackVector = f.evidence.detail ?? `Response headers disclose the technology stack.`;
+      base.businessImpact = "Exact framework/version advertising helps attackers select working exploits and fingerprint your stack in mass scans. Low alone, useful as recon for chained attacks.";
+      base.vulnerableCodeExample = `// Express default\n// X-Powered-By: Express`;
+      base.patchedCode = `app.disable('x-powered-by');\n// + strip/standardize the Server header at your reverse proxy (nginx/Cloudflare)`;
+      break;
   }
   return base;
 }
@@ -75,11 +120,35 @@ function routeFile(ep: string): string {
   return `src/routes/${seg}.ts`;
 }
 
+const SEVERITY_ORDER: Record<Severity, number> = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
+
+export function localDeepSynthesis(findings: RawFinding[]): { executiveSummary: string; attackChain: string[]; remediationOrder: string[] } {
+  const counts = (s: Severity) => findings.filter((f) => f.severity === s).length;
+  const crit = counts("CRITICAL"), high = counts("HIGH"), med = counts("MEDIUM"), low = counts("LOW");
+  const executiveSummary = findings.length === 0
+    ? "No exploitable issues were confirmed by the active probe set. Keep keys and dependencies rotated and re-scan after changes."
+    : `Deep scan confirmed ${findings.length} issue(s): ${crit} critical, ${high} high, ${med} medium, ${low} low. The most urgent risks are the critical findings below — fixing authentication, rate-limiting and access-control gaps first closes the realistic paths to account takeover and data exposure.`;
+  const chain: string[] = [];
+  const byType = (t: RawFinding["type"]) => findings.find((f) => f.type === t);
+  if (byType("discovery")) chain.push(`Attacker maps the surface via exposed paths (${byType("discovery")!.endpoint}) and learns configs/APIs.`);
+  if (byType("rate-limit")) chain.push(`Unguarded login (${byType("rate-limit")!.endpoint}) allows unlimited password guessing until an account falls.`);
+  if (byType("broken-access")) chain.push(`Sensitive data is readable without valid auth (${byType("broken-access")!.endpoint}) — no account compromise needed for this path.`);
+  if (byType("jwt")) chain.push("With a weak JWT secret, the attacker forges a token for any user/role and keeps access indefinitely (no exp).");
+  if (byType("xss")) chain.push(`A crafted link executes script in a victim's browser (${byType("xss")!.endpoint}), enabling session theft and actions as the victim.`);
+  if (byType("sqli")) chain.push(`Injection on ${byType("sqli")!.endpoint} escalates from error leakage to full database read/write.`);
+  if (byType("cookie")) chain.push("Stolen session cookies (if any XSS lands) convert into durable sessions due to missing HttpOnly/Secure flags.");
+  if (!chain.length && findings.length) chain.push(`Attacker exploits the top finding (${findings[0].title}) as the entry point.`);
+  if (findings.length) chain.push("Impact: data exposure, account takeover and further lateral movement from the compromised position.");
+  const remediationOrder = [...findings].sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]).map((f) => f.ref);
+  return { executiveSummary, attackChain: chain, remediationOrder };
+}
+
 export function localAnalysis(findings: RawFinding[]): AiAnalysis {
   return {
     securityScore: localScore(findings),
     vulnerabilities: findings.map(localVuln),
     aiProvider: "local-fallback (set GEMINI_API_KEY for Gemini AI patches)",
+    ...localDeepSynthesis(findings),
   };
 }
 
@@ -96,11 +165,18 @@ For EVERY finding, return one vulnerability object with:
 - vulnerableCodeExample: realistic short Express/TypeScript snippet showing the insecure pattern that causes this finding
 - patchedCode: exact production-ready fixed Express/TypeScript code (e.g. express-rate-limit for brute force, auth middleware for broken access control, parameterized queries for SQLi/NoSQLi, helmet()/CORS allowlist for headers/CORS). Code only, no markdown fences inside the string.
 Also compute securityScore 0-100: start at 100, subtract roughly CRITICAL 20-25, HIGH 10-15, MEDIUM 5-8, LOW 2-4, floor at 5. If no findings, score 95-98.
+Additionally produce a DEEP synthesis across all findings:
+- executiveSummary: 2-3 sentence plain-English risk summary for a tech lead (what can realistically happen first).
+- attackChain: ordered list of short steps showing how an attacker would CHAIN these findings (recon → initial access → persistence/privilege → impact), referencing real endpoints. Skip steps that don't apply.
+- remediationOrder: finding refs in the order they should be fixed (actively exploitable criticals first, then quick wins).
 Output ONLY JSON matching the requested schema.`;
 
 interface GeminiOut {
   securityScore: number;
   vulnerabilities: Array<Partial<Vulnerability>>;
+  executiveSummary?: string;
+  attackChain?: string[];
+  remediationOrder?: string[];
 }
 
 export async function analyzeWithAI(findings: RawFinding[]): Promise<AiAnalysis> {
@@ -146,6 +222,11 @@ async function callGemini(apiKey: string, model: string, findings: RawFinding[])
 function finalizeGemini(parsed: GeminiOut, findings: RawFinding[], model: string): AiAnalysis {
     // Merge with raw findings by ref; fall back to local templates for anything missing.
     const local = localAnalysis(findings);
+    const deep = localDeepSynthesis(findings);
+    const validRefs = new Set(findings.map((f) => f.ref));
+    const remediationOrder = Array.isArray(parsed.remediationOrder) && parsed.remediationOrder.filter((r) => validRefs.has(r)).length
+      ? [...new Set(parsed.remediationOrder.filter((r) => validRefs.has(r))), ...deep.remediationOrder.filter((r) => !parsed.remediationOrder!.includes(r))]
+      : deep.remediationOrder;
     const vulnerabilities = findings.map((f) => {
       const g = parsed.vulnerabilities.find((v) => v.ref === f.ref);
       const l = local.vulnerabilities.find((v) => v.ref === f.ref) ?? localVuln(f);
@@ -167,5 +248,12 @@ function finalizeGemini(parsed: GeminiOut, findings: RawFinding[], model: string
     const score = typeof parsed.securityScore === "number" && parsed.securityScore >= 0 && parsed.securityScore <= 100
       ? Math.round(parsed.securityScore)
       : local.securityScore;
-    return { securityScore: score, vulnerabilities, aiProvider: `gemini (${model})` };
+    return {
+      securityScore: score,
+      vulnerabilities,
+      aiProvider: `gemini (${model})`,
+      executiveSummary: parsed.executiveSummary?.trim() || deep.executiveSummary,
+      attackChain: Array.isArray(parsed.attackChain) && parsed.attackChain.length ? parsed.attackChain : deep.attackChain,
+      remediationOrder,
+    };
 }
