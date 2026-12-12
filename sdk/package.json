@@ -1,15 +1,39 @@
 {
   "name": "@debughunter/agent",
   "version": "0.1.0",
-  "description": "DebugHunter AI in-app SDK middleware — maps your Express routes and triggers a one-time security audit.",
+  "description": "DebugHunter AI SDK — maps your Express routes, handshakes with a one-time key, and triggers a real AI security audit of your running app.",
   "type": "module",
-  "main": "./debughunter-agent.ts",
-  "types": "./debughunter-agent.ts",
+  "main": "./dist/debughunter-agent.js",
+  "types": "./dist/debughunter-agent.d.ts",
   "exports": {
-    ".": "./debughunter-agent.ts"
+    ".": {
+      "types": "./dist/debughunter-agent.d.ts",
+      "default": "./dist/debughunter-agent.js"
+    }
   },
-  "peerDependencies": {
-    "express": ">=4.0.0"
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc debughunter-agent.ts --ignoreConfig --outDir dist --target ES2022 --module NodeNext --moduleResolution NodeNext --declaration --strict --skipLibCheck",
+    "prepublishOnly": "npm run build"
   },
-  "files": ["debughunter-agent.ts"]
+  "keywords": [
+    "debughunter",
+    "security",
+    "pentest",
+    "iast",
+    "express",
+    "middleware",
+    "ai"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/anvarovmuhammadamin2011-arch/De_bug_hunter.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
 }

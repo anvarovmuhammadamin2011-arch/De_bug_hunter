@@ -11,5 +11,6 @@
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["server", "sdk", "demo-vulnerable-app"]
+  "include": ["server", "sdk", "demo-vulnerable-app"],
+  "exclude": ["sdk/dist", "node_modules"]
 }

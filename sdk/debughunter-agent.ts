@@ -11,8 +11,18 @@
  *
  * In this repo (not yet published to npm) import relatively:
  *   import { debugHunterMiddleware } from "../sdk/debughunter-agent.js";
+ *
+ * The public types are structural on purpose: this package has ZERO runtime
+ * dependencies and does not require @types/express in the consumer project.
  */
-import type { NextFunction, Request, Response } from "express";
+
+/** Minimal structural subset of an Express/Connect request used by the SDK. */
+export interface DHRequest {
+  app?: unknown;
+  socket?: { localPort?: number };
+}
+export type DHResponse = unknown;
+export type DHNext = () => void;
 
 export interface DiscoveredRoute {
   method: string;
@@ -106,12 +116,13 @@ async function sendHandshake(opts: DebugHunterOptions, baseUrl: string, routes: 
 
 function scheduleHandshake(opts: DebugHunterOptions, getApp: () => unknown, getBaseUrl: () => string | null): void {
   const delay = opts.delayMs ?? 2000;
-  setTimeout(() => {
+  const timer = setTimeout(() => {
     const baseUrl = getBaseUrl();
     if (!baseUrl) return;
     const routes = extractExpressRoutes(getApp());
     void sendHandshake(opts, baseUrl, routes);
-  }, delay).unref?.();
+  }, delay) as unknown as { unref?: () => void };
+  timer.unref?.();
 }
 
 /**
@@ -119,11 +130,14 @@ function scheduleHandshake(opts: DebugHunterOptions, getApp: () => unknown, getB
  * from `req`, then fires the handshake `delayMs` later. For a deterministic
  * boot-time handshake without waiting for traffic, use attachDebugHunter().
  */
+const handshakeScheduledFor = new WeakSet<object>();
+
 export function debugHunterMiddleware(opts: DebugHunterOptions) {
   let scheduled = false;
-  return function debughunter(req: Request, res: Response, next: NextFunction): void {
-    if (!scheduled) {
+  return function debughunter(req: DHRequest, _res: DHResponse, next: DHNext): void {
+    if (!scheduled && !handshakeScheduledFor.has(opts)) {
       scheduled = true;
+      handshakeScheduledFor.add(opts);
       const app = req.app;
       const localPort = (req.socket as { localPort?: number } | undefined)?.localPort;
       const derived = opts.baseUrl ?? (opts.port ? `http://127.0.0.1:${opts.port}` : localPort ? `http://127.0.0.1:${localPort}` : null);
@@ -140,6 +154,9 @@ export function debugHunterMiddleware(opts: DebugHunterOptions) {
 export function attachDebugHunter(app: unknown, opts: DebugHunterOptions): void {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const a = app as any;
+  // The boot-time schedule below owns the handshake; stop the middleware's
+  // first-request schedule from firing a duplicate (which would 403).
+  handshakeScheduledFor.add(opts);
   if (typeof a.use === "function") a.use(debugHunterMiddleware(opts));
   if (typeof a.listen === "function") {
     const original = a.listen.bind(a);
