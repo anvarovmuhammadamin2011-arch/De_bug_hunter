@@ -1,3 +1,4 @@
+import { assertPublicTarget } from "./ssrf.js";
 import type { DiscoveredRoute, Evidence, RawFinding, ScanLog } from "./types.js";
 
 export interface ScanProgress {
@@ -39,8 +40,12 @@ function snippet(text: string, n = 300): string {
   return s.length > n ? s.slice(0, n) + "…" : s;
 }
 
-export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], progress: ScanProgress): Promise<ScanResult> {
-  const base = baseUrl.replace(/\/$/, "");
+export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], progress: ScanProgress, opts: { allowPrivate?: boolean } = {}): Promise<ScanResult> {
+  // SSRF guard: refuse private/reserved targets unless explicitly allowed
+  // (local dev, or the demo app this backend spawned itself).
+  const checked = await assertPublicTarget(baseUrl, opts.allowPrivate === true);
+  progress.log("ok", `SSRF guard passed: ${checked.url.hostname} → ${checked.addresses.join(", ")}`);
+  const base = checked.url.toString().replace(/\/$/, "");
   const findings: RawFinding[] = [];
   const passedChecks: string[] = [];
   let checksRun = 0;

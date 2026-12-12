@@ -1,3 +1,4 @@
+import { assertPublicTarget } from "./ssrf.js";
 import type { Severity, Vulnerability } from "./types.js";
 
 export interface PassiveResult {
@@ -16,7 +17,10 @@ const PENALTY: Record<Severity, number> = { CRITICAL: 22, HIGH: 12, MEDIUM: 6, L
  * No POSTs, no payloads, no endpoint enumeration — safe for any public site,
  * equivalent to a browser visit + reading the response headers.
  */
-export async function passiveHeaderAudit(targetUrl: string): Promise<PassiveResult> {
+export async function passiveHeaderAudit(targetUrl: string, allowPrivate = false): Promise<PassiveResult> {
+  // SSRF guard first: never fetch private/reserved addresses in production mode.
+  const checked = await assertPublicTarget(targetUrl, allowPrivate);
+  targetUrl = checked.url.toString();
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 10000);
   let res: Response;

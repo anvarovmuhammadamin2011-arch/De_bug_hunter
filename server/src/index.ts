@@ -8,10 +8,11 @@ import { fileURLToPath } from "node:url";
 import { analyzeWithAI } from "./ai.js";
 import {
   generateAuditKey, getKeyById, getKeyBySecret, getReportByKeyId, listKeys,
-  maskKey, newId, saveReport, setKeyStatus,
+  maskHint, maskKey, newId, saveReport, setKeyStatus,
 } from "./db.js";
 import { passiveHeaderAudit } from "./passive.js";
 import { runScanner } from "./scanner.js";
+import { envAllowsPrivateTargets } from "./ssrf.js";
 import type {
   HandshakeBody, KeyStatus, ScanLog, ScanReportData, ScanState, ScanStep,
 } from "./types.js";
@@ -83,7 +84,10 @@ async function runScanForKey(keyId: string, body: HandshakeBody): Promise<void> 
     log("info", `SDK reported ${routes.length} routes: ${routes.slice(0, 6).map((r) => `${r.method} ${r.path}`).join(", ")}${routes.length > 6 ? " …" : ""}`);
     completeStep(scan, "mapping", `${routes.length} routes received`);
 
-    const result = await runScanner(body.baseUrl, routes, progress);
+    // SSRF policy: private targets only when explicitly enabled (local dev)
+    // or when this backend spawned the demo target itself (loopback child).
+    const allowPrivate = envAllowsPrivateTargets() || demoChildren.has(keyId);
+    const result = await runScanner(body.baseUrl, routes, progress, { allowPrivate });
     completeStep(scan, "auth_probe"); completeStep(scan, "access_probe"); completeStep(scan, "injection_probe"); completeStep(scan, "headers_probe");
 
     setStep(scan, "ai_synthesis");
@@ -146,17 +150,17 @@ app.get("/health", (_req, res) => {
 
 app.post("/api/keys/generate", (req, res) => {
   const projectName = typeof req.body?.projectName === "string" ? req.body.projectName : "unnamed-project";
-  const row = generateAuditKey(projectName);
+  const { auditKey: row, secret } = generateAuditKey(projectName);
   const serverUrl = `http://127.0.0.1:${PORT}`;
   res.status(201).json({
     id: row.id,
-    key: row.key,
+    key: secret,
     status: row.status,
     projectName: row.projectName,
     createdAt: row.createdAt,
     integration: {
       install: "npm install @debughunter/agent  # in this repo: use the local path below",
-      code: `import express from "express";\nimport { debugHunterMiddleware } from "../sdk/debughunter-agent.js";\n\nconst app = express();\napp.use(debugHunterMiddleware({\n  apiKey: "${row.key}",\n  serverUrl: "${serverUrl}",\n}));\napp.use(express.json());\n// …your routes…\napp.listen(3000); // handshake fires automatically`,
+      code: `import express from "express";\nimport { debugHunterMiddleware } from "../sdk/debughunter-agent.js";\n\nconst app = express();\napp.use(debugHunterMiddleware({\n  apiKey: "${secret}",\n  serverUrl: "${serverUrl}",\n}));\napp.use(express.json());\n// …your routes…\napp.listen(3000); // handshake fires automatically`,
       note: "Run your app once — the SDK handshakes, the scan runs, and this key burns itself when the report seals.",
     },
   });
@@ -194,7 +198,7 @@ app.get("/api/scans/:keyId/status", (req, res) => {
   const report = getReportByKeyId(keyId);
   if (live) {
     return res.json({
-      keyId, status: row.status, keyMasked: maskKey(row.key), projectName: row.projectName,
+      keyId, status: row.status, keyMasked: maskHint(row.keyHint), projectName: row.projectName,
       steps: live.steps, logs: live.logs, report: live.report ?? report, error: live.error ?? null,
     });
   }
@@ -203,7 +207,7 @@ app.get("/api/scans/:keyId/status", (req, res) => {
     report ? { ...s, status: "done" as const } : { ...s, status: row.status === "SCANNING" ? "pending" as const : "pending" as const },
   );
   return res.json({
-    keyId, status: row.status, keyMasked: maskKey(row.key), projectName: row.projectName,
+    keyId, status: row.status, keyMasked: maskHint(row.keyHint), projectName: row.projectName,
     steps, logs: [] as ScanLog[],
     report, error: row.status === "SCANNING" ? "Scan state lost on server restart; key was returned to READY." : null,
   });
@@ -234,7 +238,7 @@ async function runPassiveScanForKey(keyId: string, targetUrl: string): Promise<v
     setStep(scan, "injection_probe");
     completeStep(scan, "injection_probe", "headers only");
     log("info", "fetching target homepage and inspecting response headers (cookies, CSP, HSTS, frame options)…");
-    const result = await passiveHeaderAudit(targetUrl);
+    const result = await passiveHeaderAudit(targetUrl, envAllowsPrivateTargets());
     log(result.vulnerabilities.length ? "warn" : "ok", `header audit done: ${result.vulnerabilities.length} finding(s), ${result.checksRun} checks`);
     setStep(scan, "ai_synthesis");
     const report: ScanReportData = {
@@ -278,11 +282,11 @@ app.post("/api/scans/passive", (req, res) => {
   if (!["http:", "https:"].includes(parsed.protocol)) return res.status(400).json({ error: "Only http/https URLs are supported" });
   const projectName = typeof req.body?.projectName === "string" && req.body.projectName.trim()
     ? req.body.projectName : `${parsed.hostname} (passive audit)`;
-  const row = generateAuditKey(projectName);
+  const { auditKey: row, secret } = generateAuditKey(projectName);
   setKeyStatus(row.id, "SCANNING");
   scans.set(row.id, { keyId: row.id, status: "SCANNING", steps: freshSteps(), logs: [], report: null });
   void runPassiveScanForKey(row.id, parsed.toString());
-  return res.status(202).json({ keyId: row.id, key: row.key, keyMasked: maskKey(row.key), status: "SCANNING" as KeyStatus, targetUrl: parsed.toString() });
+  return res.status(202).json({ keyId: row.id, key: secret, keyMasked: maskKey(secret), status: "SCANNING" as KeyStatus, targetUrl: parsed.toString() });
 });
 
 /**
@@ -293,7 +297,7 @@ app.post("/api/scans/passive", (req, res) => {
 app.post("/api/demo/run-scan", async (req, res) => {
   const projectName = typeof req.body?.projectName === "string" && req.body.projectName.trim()
     ? req.body.projectName : "demo-vulnerable-app";
-  const row = generateAuditKey(projectName);
+  const { auditKey: row, secret } = generateAuditKey(projectName);
   const port = await findFreePort(Math.max(4200, PORT + 100));
   const here = dirname(fileURLToPath(import.meta.url));
   const root = join(here, "..", "..");
@@ -301,11 +305,11 @@ app.post("/api/demo/run-scan", async (req, res) => {
 
   const env = {
     ...process.env,
-    DH_API_KEY: row.key,
+    DH_API_KEY: secret,
     DH_SERVER_URL: `http://127.0.0.1:${PORT}`,
     DEMO_PORT: String(port),
   };
-  console.log(`[demo] spawning vulnerable app on :${port} with key ${maskKey(row.key)}`);
+  console.log(`[demo] spawning vulnerable app on :${port} with key ${maskKey(secret)}`);
   // Shell-free spawn via node --import tsx: robust on paths containing spaces (e.g. "Ai bug hunter").
   const child = spawn(process.execPath, ["--import", "tsx", demoEntry], {
     cwd: root, env, stdio: ["ignore", "pipe", "pipe"],
@@ -324,7 +328,7 @@ app.post("/api/demo/run-scan", async (req, res) => {
     return res.status(500).json({ error: `Demo app did not become healthy on port ${port}. Check backend logs.` });
   }
   return res.status(202).json({
-    keyId: row.id, key: row.key, keyMasked: maskKey(row.key),
+    keyId: row.id, key: secret, keyMasked: maskKey(secret),
     baseUrl: `http://127.0.0.1:${port}`, demoPort: port, status: "SCANNING" as KeyStatus,
     note: "Demo app is starting; its SDK will handshake in ~2s, then the real scanner probes it. Poll /api/scans/:keyId/status.",
   });

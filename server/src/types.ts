@@ -15,7 +15,10 @@ export interface HandshakeBody {
 
 export interface AuditKeyRow {
   id: string;
+  /** SHA-256 hash of the secret key (never the plaintext). */
   key: string;
+  /** First 14 chars of the plaintext key, for masked display only. */
+  keyHint: string | null;
   projectName: string;
   status: KeyStatus;
   createdAt: string;

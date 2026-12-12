@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AuditKeyRow, KeyStatus, ScanReportData } from "./types.js";
@@ -15,6 +15,7 @@ db.exec(`
 CREATE TABLE IF NOT EXISTS audit_keys (
   id TEXT PRIMARY KEY,
   key TEXT UNIQUE NOT NULL,
+  key_hint TEXT,
   project_name TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'READY',
   created_at TEXT NOT NULL,
@@ -34,18 +35,47 @@ CREATE TABLE IF NOT EXISTS audit_reports (
 );
 `);
 
+// --- Migration: hash stored keys -------------------------------------------
+// Older databases stored plaintext keys. Hash them in place (keeping a
+// 14-char hint for masked display) so the secret itself never rests in the DB.
+const columns = db.prepare("PRAGMA table_info(audit_keys)").all() as { name: string }[];
+if (!columns.some((c) => c.name === "key_hint")) {
+  db.exec("ALTER TABLE audit_keys ADD COLUMN key_hint TEXT");
+}
+export function hashKey(secret: string): string {
+  return createHash("sha256").update(secret).digest("hex");
+}
+{
+  const rows = db.prepare("SELECT id, key FROM audit_keys").all() as { id: string; key: string }[];
+  const upd = db.prepare("UPDATE audit_keys SET key = ?, key_hint = ? WHERE id = ?");
+  let migrated = 0;
+  for (const r of rows) {
+    if (!/^[0-9a-f]{64}$/.test(r.key)) {
+      upd.run(hashKey(r.key), r.key.slice(0, 14), r.id);
+      migrated++;
+    }
+  }
+  if (migrated > 0) console.log(`[db] hashed ${migrated} legacy plaintext key(s) (SHA-256)`);
+}
+
 // A scan interrupted by a restart can never finish; return its key to READY.
 const reset = db.prepare("UPDATE audit_keys SET status = 'READY' WHERE status = 'SCANNING'").run();
 if (reset.changes > 0) console.log(`[db] reset ${reset.changes} interrupted SCANNING key(s) to READY`);
 
-export function maskKey(key: string): string {
-  return key.length > 14 ? `${key.slice(0, 14)}••••••` : key;
+export function maskKey(secret: string): string {
+  return secret.length > 14 ? `${secret.slice(0, 14)}••••••` : secret;
+}
+
+/** Masked display from a stored row (hint only — the secret is hashed away). */
+export function maskHint(hint: string | null): string {
+  return hint ? `${hint}••••••` : "dh_once_••••••";
 }
 
 function rowToKey(r: Record<string, unknown>): AuditKeyRow {
   return {
     id: r.id as string,
     key: r.key as string,
+    keyHint: (r.key_hint as string | null) ?? null,
     projectName: r.project_name as string,
     status: r.status as KeyStatus,
     createdAt: r.created_at as string,
@@ -53,19 +83,20 @@ function rowToKey(r: Record<string, unknown>): AuditKeyRow {
   };
 }
 
-export function generateAuditKey(projectName: string): AuditKeyRow {
-  const key = `dh_once_${randomBytes(12).toString("hex")}`; // 24 hex chars
+export function generateAuditKey(projectName: string): { auditKey: AuditKeyRow; secret: string } {
+  const secret = `dh_once_${randomBytes(12).toString("hex")}`; // 24 hex chars — returned ONCE, never stored
   const row: AuditKeyRow = {
     id: randomUUID(),
-    key,
+    key: hashKey(secret),
+    keyHint: secret.slice(0, 14),
     projectName: projectName.trim() || "unnamed-project",
     status: "READY",
     createdAt: new Date().toISOString(),
     usedAt: null,
   };
-  db.prepare("INSERT INTO audit_keys (id, key, project_name, status, created_at, used_at) VALUES (?, ?, ?, ?, ?, ?)")
-    .run(row.id, row.key, row.projectName, row.status, row.createdAt, null);
-  return row;
+  db.prepare("INSERT INTO audit_keys (id, key, key_hint, project_name, status, created_at, used_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .run(row.id, row.key, row.keyHint, row.projectName, row.status, row.createdAt, null);
+  return { auditKey: row, secret };
 }
 
 export function getKeyById(id: string): AuditKeyRow | null {
@@ -74,11 +105,11 @@ export function getKeyById(id: string): AuditKeyRow | null {
 }
 
 export function getKeyBySecret(secret: string): AuditKeyRow | null {
-  const r = db.prepare("SELECT * FROM audit_keys WHERE key = ?").get(secret) as Record<string, unknown> | undefined;
+  const r = db.prepare("SELECT * FROM audit_keys WHERE key = ?").get(hashKey(secret)) as Record<string, unknown> | undefined;
   return r ? rowToKey(r) : null;
 }
 
-export interface KeyListItem extends Omit<AuditKeyRow, "key"> {
+export interface KeyListItem extends Omit<AuditKeyRow, "key" | "keyHint"> {
   keyMasked: string;
   reportId: string | null;
   securityScore: number | null;
@@ -98,7 +129,7 @@ export function listKeys(): KeyListItem[] {
     try { vulnCount = r.vulns ? (JSON.parse(r.vulns as string) as unknown[]).length : null; } catch { vulnCount = null; }
     return {
       id: k.id, projectName: k.projectName, status: k.status, createdAt: k.createdAt, usedAt: k.usedAt,
-      keyMasked: maskKey(k.key),
+      keyMasked: maskHint(k.keyHint),
       reportId: (r.report_id as string | null) ?? null,
       securityScore: (r.score as number | null) ?? null,
       vulnerabilityCount: vulnCount,
