@@ -69,6 +69,21 @@ to `EXPIRED` (`usedAt` set) — reuse returns 403 forever.
 - `demo-vulnerable-app/server.ts` — intentionally vulnerable target (no rate limit, no auth, leaky errors)
 - `src/` — React frontend wired to the real API (dashboard polling, report from `GET /api/scans/:keyId/status`)
 
+## Deploy on Render (single Web Service)
+
+The backend serves the built frontend from `dist/` when present, so one
+service hosts everything (API + UI on the same origin).
+
+- **Language:** Node · **Branch:** `main` · **Root Directory:** *(empty)*
+- **Build Command:** `npm install --include=dev && npm run build`
+- **Start Command:** `npm run server`
+- **Env vars:** `GEMINI_API_KEY` (required for Gemini patches),
+  `GEMINI_MODEL=gemini-3.5-flash-lite`. Do **not** set `SERVER_PORT`
+  (Render injects `PORT`) or `VITE_API_URL` (production is same-origin).
+- Free tier: SQLite lives on the ephemeral disk — data resets on redeploy
+  and the service sleeps when idle. Paid plans can attach a persistent disk
+  and set `DH_DB_PATH` to that mount path.
+
 ## Verify
 
 ```bash

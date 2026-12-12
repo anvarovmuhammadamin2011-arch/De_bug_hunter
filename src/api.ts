@@ -1,4 +1,8 @@
-const API_BASE = (import.meta.env.VITE_API_URL as string | undefined) || "http://127.0.0.1:4000";
+// Dev: Vite on :5173 talks to the backend on :4000 (or VITE_API_URL).
+// Production build (single-service deploy, e.g. Render): API is same-origin.
+const API_BASE =
+  (import.meta.env.VITE_API_URL as string | undefined) ||
+  (import.meta.env.DEV ? "http://127.0.0.1:4000" : window.location.origin);
 
 export type KeyStatus = "READY" | "SCANNING" | "EXPIRED";
 export type Severity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";

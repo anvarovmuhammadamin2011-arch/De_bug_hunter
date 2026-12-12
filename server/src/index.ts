@@ -1,6 +1,7 @@
 import cors from "cors";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -328,6 +329,19 @@ app.post("/api/demo/run-scan", async (req, res) => {
     note: "Demo app is starting; its SDK will handshake in ~2s, then the real scanner probes it. Poll /api/scans/:keyId/status.",
   });
 });
+
+// Single-service production mode (e.g. Render): serve the built frontend
+// from dist/ when present. API routes above take precedence; unknown /api
+// paths still get JSON 404, everything else falls back to the SPA index.
+const distDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "dist");
+if (existsSync(join(distDir, "index.html"))) {
+  app.use(express.static(distDir));
+  app.use((req, res, next) => {
+    if (req.method !== "GET" || req.path.startsWith("/api/")) return next();
+    return res.sendFile(join(distDir, "index.html"));
+  });
+  console.log(`[debughunter-backend] serving frontend from ${distDir}`);
+}
 
 app.use((_req, res) => res.status(404).json({ error: "Not found" }));
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
