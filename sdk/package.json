@@ -1,0 +1,15 @@
+{
+  "name": "@debughunter/agent",
+  "version": "0.1.0",
+  "description": "DebugHunter AI in-app SDK middleware — maps your Express routes and triggers a one-time security audit.",
+  "type": "module",
+  "main": "./debughunter-agent.ts",
+  "types": "./debughunter-agent.ts",
+  "exports": {
+    ".": "./debughunter-agent.ts"
+  },
+  "peerDependencies": {
+    "express": ">=4.0.0"
+  },
+  "files": ["debughunter-agent.ts"]
+}

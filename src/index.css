@@ -1,0 +1,39 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", ui-sans-system, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-brand: #2563eb;
+  --color-brand-dark: #1d4ed8;
+  --color-brand-tint: #eff6ff;
+  --color-ink: #0f172a;
+  --color-body: #475569;
+  --color-line: #e2e8f0;
+  --color-soft: #f8fafc;
+}
+
+html { scroll-behavior: smooth; }
+body { background: #fff; color: #0f172a; font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
+::selection { background: #bfdbfe; }
+
+/* thin scrollbars for terminal / lists */
+.thin-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+.thin-scroll::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 999px; }
+.thin-scroll-dark::-webkit-scrollbar { width: 6px; height: 6px; }
+.thin-scroll-dark::-webkit-scrollbar-thumb { background: #334155; border-radius: 999px; }
+
+@keyframes pulse-dot { 0%,100% { opacity: 1; transform: scale(1);} 50% { opacity: .45; transform: scale(.8);} }
+.pulse-dot { animation: pulse-dot 1.4s ease-in-out infinite; }
+
+@keyframes blink { 0%,100% {opacity:1} 50% {opacity:0} }
+.cursor-blink { animation: blink 1s step-end infinite; }
+
+@keyframes fadeUp { from { opacity: 0; transform: translateY(8px);} to { opacity: 1; transform: translateY(0);} }
+.fade-up { animation: fadeUp .45s ease both; }
+
+@keyframes scanline { from { transform: translateY(-100%);} to { transform: translateY(400%);} }
+
+@media print {
+  .no-print { display: none !important; }
+  body { background: #fff; }
+}

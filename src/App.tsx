@@ -1,0 +1,1145 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowRight, BookOpen, Bug, Check, ChevronDown, CircleCheck, Code, CreditCard, Download, EyeOff,
+  FileText, Flame, FlaskConical, Gauge, History, KeyRound, LayoutDashboard, ListChecks, Lock,
+  LoaderCircle, Menu, Play, Radar, RotateCcw, Shield, ShieldAlert, ShieldCheck, Sparkles,
+  Terminal, TriangleAlert, X, Zap,
+} from "lucide-react";
+import { CAPABILITY_TESTS, DOC_TABS, severityStyles } from "./data";
+import { CodeBlock, CopyBtn, DiffBlock, Logo, ScoreGauge, SectionHeading, StatusPill, Toast, copyText } from "./components";
+import { api, formatDate, type GeneratedKey, type KeyListItem, type ScanStatus, type Severity } from "./api";
+
+/* ------------------------------ routing ------------------------------ */
+type Route = { name: "landing" | "dashboard" | "report" | "docs"; id?: string };
+function parseRoute(): Route {
+  const p = window.location.pathname;
+  if (p.startsWith("/dashboard")) return { name: "dashboard" };
+  if (p.startsWith("/docs")) return { name: "docs" };
+  const m = p.match(/^\/report\/(.+)$/);
+  if (m) return { name: "report", id: decodeURIComponent(m[1]) };
+  return { name: "landing" };
+}
+
+/* ------------------------------ top nav ------------------------------ */
+function TopNav({ go, goAnchor, toast }: { go: (p: string) => void; goAnchor: (id: string) => void; toast: (m: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const linkCls = "text-sm font-medium text-[#475569] hover:text-[#0F172A] transition-colors";
+  const goAndClose = (fn: () => void) => () => { fn(); setOpen(false); };
+  return (
+    <header className="sticky top-0 z-50 bg-white/90 backdrop-blur border-b border-[#E2E8F0] no-print">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 h-[64px] flex items-center justify-between gap-4">
+        <Logo onClick={() => go("/")} />
+        <nav className="hidden lg:flex items-center gap-8">
+          <button className={linkCls} onClick={() => goAnchor("how")}>How it Works</button>
+          <button className={linkCls} onClick={() => goAnchor("security")}>Security &amp; Sandbox</button>
+          <button className={linkCls} onClick={() => goAnchor("pricing")}>Pricing</button>
+          <button className={linkCls} onClick={() => go("/dashboard")}>Live Demo</button>
+        </nav>
+        <div className="flex items-center gap-2.5">
+          <button onClick={() => { go("/dashboard"); toast("Demo workspace — backend keys are real, scans are live"); }} className="hidden sm:inline-flex text-sm font-semibold text-[#0F172A] px-3.5 py-2 rounded-lg hover:bg-[#F8FAFC] border border-transparent hover:border-[#E2E8F0] transition-colors">Sign In</button>
+          <button onClick={() => go("/dashboard")} className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs sm:text-sm font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] px-3 sm:px-4 py-2.5 rounded-lg transition-colors">
+            <KeyRound size={15} className="shrink-0" /> Get Audit Key
+          </button>
+          <button className="lg:hidden p-2 text-[#475569]" onClick={() => setOpen(!open)} aria-label="Menu">{open ? <X size={20} /> : <Menu size={20} />}</button>
+        </div>
+      </div>
+      {open && (
+        <div className="lg:hidden border-t border-[#E2E8F0] px-4 py-3 flex flex-col gap-1 bg-white">
+          <button className="text-left px-3 py-2.5 rounded-lg text-sm font-medium hover:bg-[#F8FAFC]" onClick={goAndClose(() => goAnchor("how"))}>How it Works</button>
+          <button className="text-left px-3 py-2.5 rounded-lg text-sm font-medium hover:bg-[#F8FAFC]" onClick={goAndClose(() => goAnchor("security"))}>Security &amp; Sandbox</button>
+          <button className="text-left px-3 py-2.5 rounded-lg text-sm font-medium hover:bg-[#F8FAFC]" onClick={goAndClose(() => goAnchor("pricing"))}>Pricing</button>
+          <button className="text-left px-3 py-2.5 rounded-lg text-sm font-medium hover:bg-[#F8FAFC]" onClick={goAndClose(() => go("/dashboard"))}>Live Demo</button>
+          <button className="text-left px-3 py-2.5 rounded-lg text-sm font-medium hover:bg-[#F8FAFC]" onClick={goAndClose(() => go("/docs"))}>SDK Documentation</button>
+        </div>
+      )}
+    </header>
+  );
+}
+
+/* ------------------------------ landing ------------------------------ */
+const PLANS = [
+  {
+    name: "Starter Scan", price: 19, unit: "one-time", tag: null as string | null,
+    features: ["1 full audit key", "Up to 25 API endpoints", "Auth & rate-limit tests", "AI patch report"], cta: "Start with Starter",
+  },
+  {
+    name: "Pro Deep Audit", price: 49, unit: "one-time", tag: "Most popular",
+    features: ["1 full audit key", "Unlimited endpoints", "Deep SQLi / XSS / IDOR simulation", "Priority Gemini AI code fixer", "PDF export"], cta: "Start Deep Audit",
+  },
+  {
+    name: "Team Pack", price: 149, unit: "5 scans", tag: null as string | null,
+    features: ["5 one-time keys", "CI/CD webhook support", "Shareable executive reports", "Priority scan queue"], cta: "Get Team Pack",
+  },
+];
+
+function Landing({ go, goAnchor, toast, onSampleReport }: { go: (p: string) => void; goAnchor: (id: string) => void; toast: (m: string) => void; onSampleReport: () => void }) {
+  const [ti, setTi] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setTi((v) => (v + 1) % CAPABILITY_TESTS.length), 3400);
+    return () => clearInterval(t);
+  }, []);
+  const test = CAPABILITY_TESTS[ti];
+
+  return (
+    <div className="bg-white text-[#0F172A]">
+      <TopNav go={go} goAnchor={goAnchor} toast={toast} />
+
+      <section className="relative overflow-hidden">
+        <div className="absolute inset-0 bg-gradient-to-b from-[#EFF6FF]/70 via-white to-white pointer-events-none" />
+        <div className="absolute inset-0 opacity-[0.35] pointer-events-none" style={{ backgroundImage: "radial-gradient(#CBD5E1 1px, transparent 1px)", backgroundSize: "26px 26px", maskImage: "linear-gradient(to bottom, black, transparent 65%)", WebkitMaskImage: "linear-gradient(to bottom, black, transparent 65%)" }} />
+        <div className="relative max-w-7xl mx-auto px-4 sm:px-6 pt-16 sm:pt-24 pb-16 text-center">
+          <div className="inline-flex items-center gap-2 bg-white border border-[#BFDBFE] text-[#2563EB] text-xs font-bold tracking-wide px-3.5 py-1.5 rounded-full shadow-sm">
+            <Sparkles size={13} /> AI-Powered IAST &amp; Pentest Agent <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 pulse-dot" />
+          </div>
+          <h1 className="mt-6 text-[42px] leading-[1.05] sm:text-6xl lg:text-[68px] font-extrabold tracking-tight max-w-3xl mx-auto">
+            Break your app with AI <span className="text-[#2563EB]">before hackers do.</span>
+          </h1>
+          <p className="mt-5 text-lg sm:text-xl leading-relaxed text-[#475569] max-w-2xl mx-auto">
+            Drop a 2-line SDK into your backend with a one-time API key. Our AI agent maps hidden endpoints,
+            stress-tests authentication, and delivers copy-paste code patches — then self-destructs.
+          </p>
+          <div className="mt-8 flex flex-col sm:flex-row items-center justify-center gap-3">
+            <button onClick={() => go("/dashboard")} className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold px-7 py-3.5 rounded-xl text-[15px] transition-colors">
+              <Zap size={17} /> Start One-Time Audit
+            </button>
+            <button onClick={onSampleReport} className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-white border border-[#E2E8F0] hover:border-slate-300 text-[#0F172A] font-semibold px-7 py-3.5 rounded-xl text-[15px] transition-colors">
+              <FileText size={17} className="text-[#2563EB]" /> View Latest Real Report
+            </button>
+          </div>
+          <p className="mt-4 font-mono text-xs text-[#94A3B8]">$19 one-time · no subscription · key burns after scan · backend on :4000</p>
+
+          <div id="demo" className="mt-14 max-w-5xl mx-auto text-left rounded-2xl border border-[#E2E8F0] bg-white overflow-hidden shadow-[0_24px_60px_-24px_rgba(15,23,42,0.18)]">
+            <div className="flex items-center justify-between px-4 sm:px-5 py-3 border-b border-[#E2E8F0] bg-[#F8FAFC]">
+              <div className="flex items-center gap-2">
+                <span className="w-3 h-3 rounded-full bg-[#FECACA]" /><span className="w-3 h-3 rounded-full bg-[#FDE68A]" /><span className="w-3 h-3 rounded-full bg-[#A7F3D0]" />
+                <span className="ml-2 font-mono text-xs text-[#475569] hidden sm:block">your-backend · real SDK handshake</span>
+              </div>
+              <span className="font-mono text-[11px] font-semibold px-2.5 py-1 rounded-md bg-white text-[#475569] border border-[#E2E8F0]">Node.js / Express</span>
+            </div>
+            <div className="grid md:grid-cols-2">
+              <div className="min-w-0 p-4 sm:p-5 border-b md:border-b-0 md:border-r border-[#E2E8F0]">
+                <CodeBlock title="server.ts — attach the real SDK" tone="light" code={`import express from "express";\nimport { debugHunterMiddleware } from "@debughunter/agent";\n\nconst app = express();\napp.use(debugHunterMiddleware({\n  apiKey: "dh_once_…",\n  serverUrl: "http://127.0.0.1:4000",\n}));`} />
+                <p className="mt-3 font-mono text-[11px] text-[#94A3B8]">routes auto-mapped from app._router · handshake 2s after boot</p>
+              </div>
+              <div className="min-w-0 p-4 sm:p-5 flex flex-col">
+                <div className="flex items-center gap-2 text-[11px] font-bold tracking-widest text-[#475569]">
+                  <span className="w-2 h-2 rounded-full bg-red-500 pulse-dot" /> REAL PROBES THE ENGINE RUNS
+                </div>
+                <div key={test.id} className="fade-up mt-3 flex-1 rounded-xl border border-red-200 bg-red-50/50 p-4">
+                  <div className="font-bold text-[#0F172A]">{test.label}</div>
+                  <p className="mt-1.5 text-sm leading-relaxed text-[#475569]">{test.detail}</p>
+                  <div className="mt-3 font-mono text-[12px] bg-white border border-red-100 rounded-lg px-3 py-2 text-[#334155] break-all">{test.example}</div>
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-1 rounded-md"><ShieldCheck size={12} /> AI Patch Included</span>
+                    <span className="font-mono text-[11px] text-[#94A3B8]">live HTTP · no placeholders</span>
+                  </div>
+                </div>
+                <div className="mt-3 flex items-center justify-between">
+                  <div className="flex gap-1.5">
+                    {CAPABILITY_TESTS.map((c, i) => (
+                      <button key={c.id} aria-label={c.label} onClick={() => setTi(i)} className={`h-1.5 rounded-full transition-all ${i === ti ? "w-7 bg-[#2563EB]" : "w-3 bg-slate-200 hover:bg-slate-300"}`} />
+                    ))}
+                  </div>
+                  <button onClick={() => go("/dashboard")} className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#2563EB] hover:text-[#1D4ED8]">Run it live <ArrowRight size={15} /></button>
+                </div>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 border-t border-[#E2E8F0] divide-x divide-[#E2E8F0]">
+              {[["4", "real probe tests"], ["15", "login attempts / probe"], ["~2s", "SDK handshake after boot"], ["100%", "keys burned after use"]].map(([n, l]) => (
+                <div key={l} className="px-4 py-3.5 text-center"><div className="text-lg font-extrabold">{n}</div><div className="text-[11px] font-medium text-[#475569]">{l}</div></div>
+              ))}
+            </div>
+          </div>
+
+          <div className="mt-10 flex flex-wrap items-center justify-center gap-x-8 gap-y-2 text-sm font-semibold text-slate-400">
+            <span className="font-mono text-xs tracking-widest">TRUSTED BY TEAMS AT</span>
+            <span>◆ Northwind</span><span>⬢ Helios Labs</span><span>● Framebase</span><span>▲ Kartik Financial</span><span>■ Loopwork</span>
+          </div>
+        </div>
+      </section>
+
+      <section id="how" className="py-20 sm:py-24 border-t border-[#E2E8F0] bg-[#F8FAFC] scroll-mt-16">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6">
+          <SectionHeading eyebrow="How it works" title="How One-Time Audit Works" sub="No permanent access. No long contracts. One key, one scan, one burned token — and a report your engineers can ship from." />
+          <div className="mt-12 grid md:grid-cols-3 gap-5 relative">
+            {[
+              { icon: KeyRound, step: "Step 1", title: "Generate One-Time Key", body: "POST /api/keys/generate mints a cryptographically secure dh_once_ key with status READY — stored in SQLite, single-use by design.", mono: "dh_once_9f8a1c2b7e…" },
+              { icon: Code, step: "Step 2", title: "Attach 2-Line SDK", body: "debugHunterMiddleware maps every Express route from your live app and handshakes 2 seconds after boot. The backend then probes your real HTTP endpoints.", mono: "POST /api/agent/handshake ✓" },
+              { icon: Sparkles, step: "Step 3", title: "Get AI Patches & Auto-Expire", body: "Gemini analyses the real probe evidence and writes production-ready patches. The report saves to SQLite and the key is instantly burned to EXPIRED.", mono: "key status → EXPIRED 🔥" },
+            ].map((s, i) => (
+              <div key={s.title} className="relative bg-white border border-[#E2E8F0] rounded-2xl p-6 hover:border-[#BFDBFE] transition-colors">
+                <div className="flex items-center justify-between">
+                  <span className="grid place-items-center w-11 h-11 rounded-xl bg-[#EFF6FF] text-[#2563EB] border border-[#BFDBFE]"><s.icon size={20} /></span>
+                  <span className="font-mono text-xs font-bold text-slate-300">0{i + 1}</span>
+                </div>
+                <div className="mt-4 text-[11px] font-bold tracking-widest uppercase text-[#2563EB]">{s.step}</div>
+                <h3 className="mt-1 text-lg font-bold">{s.title}</h3>
+                <p className="mt-2 text-sm leading-relaxed text-[#475569]">{s.body}</p>
+                <div className="mt-4 font-mono text-[11.5px] bg-[#0B1220] text-emerald-300 rounded-lg px-3 py-2 overflow-x-auto whitespace-nowrap">{s.mono}</div>
+                {i < 2 && <ArrowRight className="hidden md:block absolute -right-[18px] top-1/2 -translate-y-1/2 text-slate-300 z-10" size={20} />}
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      <section id="security" className="py-20 sm:py-24 scroll-mt-16">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6">
+          <SectionHeading eyebrow="Security & Sandbox" title="Aggressive on bugs. Gentle on your app." sub="The agent attacks like a pentester, but it is fenced in like a test harness. Your production data never leaves your machine." />
+          <div className="mt-12 grid md:grid-cols-3 gap-5">
+            {[
+              { icon: EyeOff, title: "Runtime-only — zero source upload", body: "The SDK observes live route behavior in-process and sends only the route table + your baseUrl. No codebase, no .env, no database dumps are ever sent to our servers.", list: ["In-process middleware only", "Payloads are synthetic & canned", "No PII leaves your host"] },
+              { icon: FlaskConical, title: "Isolated sandbox by design", body: "Exploit probes are HTTP requests with invalid credentials and error-triggering payloads — verified read-only effects. Run it against staging or the bundled demo app on port 4001+.", list: ["Writes never carry valid credentials", "Probe budget capped per scan", "Full probe log in every report"] },
+              { icon: Flame, title: "Keys that self-destruct", body: "The one-time key is validated server-side, locked to SCANNING during the run, and burned to EXPIRED the instant the report seals. Reuse attempts get a permanent 403.", list: ["Single-use, server-side burn", "Concurrent reuse rejected (403)", "Nothing to rotate afterwards"] },
+            ].map((c) => (
+              <div key={c.title} className="border border-[#E2E8F0] rounded-2xl p-6 bg-white hover:border-[#BFDBFE] transition-colors">
+                <span className="grid place-items-center w-11 h-11 rounded-xl bg-[#EFF6FF] text-[#2563EB] border border-[#BFDBFE]"><c.icon size={20} /></span>
+                <h3 className="mt-4 text-lg font-bold">{c.title}</h3>
+                <p className="mt-2 text-sm leading-relaxed text-[#475569]">{c.body}</p>
+                <ul className="mt-4 space-y-2">
+                  {c.list.map((li) => (
+                    <li key={li} className="flex items-start gap-2 text-sm text-[#0F172A] font-medium"><CircleCheck size={16} className="text-emerald-500 shrink-0 mt-0.5" />{li}</li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+          <div className="mt-6 rounded-2xl bg-[#0B1220] text-slate-200 p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center gap-5 border border-[#1E293B]">
+            <div className="flex items-center gap-3 shrink-0">
+              <span className="grid place-items-center w-11 h-11 rounded-xl bg-white/5 border border-white/10 text-emerald-400"><Terminal size={20} /></span>
+              <div><div className="font-bold text-white">Every probe is recorded</div><div className="text-sm text-slate-400">Replayable evidence, not vibes.</div></div>
+            </div>
+            <div className="font-mono text-[12px] leading-relaxed flex-1 overflow-x-auto thin-scroll-dark whitespace-pre text-slate-300">
+              <span className="text-emerald-400">✓</span> handshake · <span className="text-emerald-400">✓</span> routes mapped · <span className="text-red-400">✕</span> 15 logins, no 429 · <span className="text-red-400">✕</span> admin 200 unauthenticated · <span className="text-emerald-400">✓</span> key burned
+            </div>
+            <button onClick={() => go("/docs")} className="shrink-0 inline-flex items-center gap-2 bg-white text-[#0F172A] font-semibold text-sm px-4 py-2.5 rounded-lg hover:bg-slate-100">Read the sandbox model <ArrowRight size={15} /></button>
+          </div>
+        </div>
+      </section>
+
+      <section id="pricing" className="py-20 sm:py-24 border-t border-[#E2E8F0] bg-[#F8FAFC] scroll-mt-16">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6">
+          <SectionHeading eyebrow="Pricing" title="Pay-per-scan. No subscription traps." sub="Buy one audit when you need it — before launch, after a refactor, or in CI. Keys are minted in the dashboard and burn after a single scan." />
+          <div className="mt-12 grid md:grid-cols-3 gap-5 items-stretch">
+            {PLANS.map((p) => (
+              <div key={p.name} className={`relative flex flex-col rounded-2xl p-6 bg-white ${p.tag ? "border-2 border-[#2563EB] shadow-[0_20px_50px_-20px_rgba(37,99,235,0.35)]" : "border border-[#E2E8F0]"}`}>
+                {p.tag && <span className="absolute -top-3 left-1/2 -translate-x-1/2 bg-[#2563EB] text-white text-[11px] font-bold tracking-wide px-3 py-1 rounded-full">{p.tag.toUpperCase()}</span>}
+                <div className="text-sm font-bold">{p.name}</div>
+                <div className="mt-3 flex items-baseline gap-1.5">
+                  <span className="text-4xl font-extrabold tracking-tight">${p.price}</span>
+                  <span className="text-sm text-[#475569] font-medium">/ {p.unit}</span>
+                </div>
+                <div className="mt-1 text-xs text-[#475569]">each scan mints one dh_once_ key · burns after use</div>
+                <ul className="mt-5 space-y-2.5 flex-1">
+                  {p.features.map((ft) => (
+                    <li key={ft} className="flex items-start gap-2 text-sm"><CircleCheck size={16} className="text-emerald-500 shrink-0 mt-0.5" />{ft}</li>
+                  ))}
+                </ul>
+                <button
+                  onClick={() => { go("/dashboard"); toast(`${p.name} — mint your one-time key in the dashboard`); }}
+                  className={`mt-6 w-full inline-flex items-center justify-center gap-2 font-semibold text-sm px-4 py-3 rounded-xl transition-colors ${p.tag ? "bg-[#2563EB] hover:bg-[#1D4ED8] text-white" : "bg-white border border-[#E2E8F0] hover:border-[#2563EB] hover:text-[#2563EB]"}`}
+                >
+                  {p.cta} <ArrowRight size={15} />
+                </button>
+              </div>
+            ))}
+          </div>
+          <p className="mt-6 text-center text-sm text-[#475569]">In this self-hosted build, keys are minted locally by the backend ({api.base}) — no payment gate.</p>
+        </div>
+      </section>
+
+      <section className="relative overflow-hidden bg-[#0F172A] text-white">
+        <div className="absolute inset-0 opacity-20" style={{ backgroundImage: "radial-gradient(circle at 30% 20%, #2563EB, transparent 55%)" }} />
+        <div className="relative max-w-7xl mx-auto px-4 sm:px-6 py-20 text-center">
+          <Shield size={36} className="mx-auto text-[#60A5FA]" />
+          <h2 className="mt-4 text-3xl sm:text-4xl font-extrabold tracking-tight">Your next attacker is already scanning.<br className="hidden sm:block" /> Be the first to find it.</h2>
+          <p className="mt-3 text-slate-400 max-w-xl mx-auto">One key. Real probes. A report with exact patches — then the key is gone forever.</p>
+          <button onClick={() => go("/dashboard")} className="mt-7 inline-flex items-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold px-7 py-3.5 rounded-xl">Start One-Time Audit <ArrowRight size={16} /></button>
+        </div>
+        <div className="relative border-t border-white/10">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 grid sm:grid-cols-4 gap-8 text-sm">
+            <div>
+              <Logo light onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })} />
+              <p className="mt-3 text-slate-400 leading-relaxed">AI-powered IAST &amp; automated pentesting for developers who ship.</p>
+              <p className="mt-3 inline-flex items-center gap-1.5 text-emerald-400 font-semibold text-xs"><span className="w-2 h-2 rounded-full bg-emerald-400 pulse-dot" /> Backend :4000 · Demo target auto-spawns</p>
+            </div>
+            {[
+              { h: "Product", links: [["How it Works", "how"], ["Security & Sandbox", "security"], ["Pricing", "pricing"]] },
+              { h: "Developers", links: [["SDK Documentation", "docs-page"], ["Latest Report", "report"], ["Live Demo", "demo-page"]] },
+              { h: "Company", links: [["About", "security"], ["Responsible Disclosure", "docs-page"], ["Privacy", "docs-page"]] },
+            ].map((col) => (
+              <div key={col.h}>
+                <div className="font-bold text-white mb-3">{col.h}</div>
+                <ul className="space-y-2.5">
+                  {col.links.map(([label, target]) => (
+                    <li key={label}>
+                      <button className="text-slate-400 hover:text-white transition-colors" onClick={() => target === "docs-page" ? go("/docs") : target === "demo-page" ? go("/dashboard") : target === "report" ? onSampleReport() : goAnchor(target)}>
+                        {label}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+          <div className="border-t border-white/10 py-5 text-center text-xs text-slate-500 font-mono">© 2026 DebugHunter AI · Real scans against your app via the SDK — SQLite at data/debughunter.db</div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+/* ------------------------------ dashboard ------------------------------ */
+function scoreTone(s: number | null) {
+  if (s === null) return "text-[#475569]";
+  if (s >= 80) return "text-emerald-600";
+  if (s >= 60) return "text-amber-600";
+  return "text-red-600";
+}
+
+function snippetFor(framework: string, key: string): { install: string; code: string } {
+  const k = key || "dh_once_…";
+  if (framework === "fastify") {
+    return {
+      install: "npm install @fastify/middie @debughunter/agent",
+      code: `import Fastify from "fastify";\nimport middie from "@fastify/middie";\nimport { debugHunterMiddleware } from "@debughunter/agent";\n\nconst app = Fastify();\nawait app.register(middie);\napp.use(debugHunterMiddleware({\n  apiKey: "${k}",\n  serverUrl: "${api.base}",\n}));\nawait app.listen({ port: 3000 });`,
+    };
+  }
+  if (framework === "nextjs") {
+    return {
+      install: "npm install @debughunter/agent",
+      code: `// custom server (server.ts) — the SDK is connect-compatible\nimport express from "express";\nimport { debugHunterMiddleware } from "@debughunter/agent";\n\nconst api = express();\napi.use(debugHunterMiddleware({ apiKey: "${k}", serverUrl: "${api.base}" }));\napi.use("/api", yourApiRouter);\napi.listen(3000);`,
+    };
+  }
+  return {
+    install: "npm install @debughunter/agent",
+    code: `import express from "express";\nimport { debugHunterMiddleware } from "@debughunter/agent";\n\nconst app = express();\napp.use(debugHunterMiddleware({\n  apiKey: "${k}",\n  serverUrl: "${api.base}",\n}));\napp.use(express.json());\napp.listen(3000); // ← run your app: handshake in ~2s`,
+  };
+}
+
+function AuditTable({ keys, onView }: { keys: KeyListItem[]; onView: (k: KeyListItem) => void }) {
+  if (keys.length === 0) {
+    return <p className="py-8 text-center text-sm text-[#94A3B8]">No keys yet. Generate one above — it will be stored in SQLite via the backend.</p>;
+  }
+  return (
+    <div className="overflow-x-auto thin-scroll">
+      <table className="w-full text-sm min-w-[720px]">
+        <thead>
+          <tr className="text-left text-[11px] uppercase tracking-wider text-[#475569] border-b border-[#E2E8F0]">
+            <th className="font-bold py-3 pr-4 pl-1">Project Name</th>
+            <th className="font-bold py-3 px-4">API Key (masked)</th>
+            <th className="font-bold py-3 px-4">Key Status</th>
+            <th className="font-bold py-3 px-4">Security Score</th>
+            <th className="font-bold py-3 px-4">Vulnerabilities</th>
+            <th className="font-bold py-3 pl-4 text-right">Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {keys.map((k) => (
+            <tr key={k.id} className="border-b border-[#F1F5F9] last:border-0 hover:bg-[#F8FAFC] transition-colors">
+              <td className="py-3.5 pr-4 pl-1">
+                <div className="font-semibold text-[#0F172A]">{k.projectName}</div>
+                <div className="text-xs text-[#94A3B8]">{formatDate(k.createdAt)}{k.targetUrl ? ` · ${k.targetUrl}` : ""}</div>
+              </td>
+              <td className="py-3.5 px-4 font-mono text-xs text-[#475569]">{k.keyMasked}</td>
+              <td className="py-3.5 px-4">
+                {k.status === "EXPIRED" ? <StatusPill tone="red"><Flame size={11} /> EXPIRED (USED)</StatusPill>
+                  : k.status === "SCANNING" ? <StatusPill tone="amber"><LoaderCircle size={11} className="animate-spin" /> SCANNING</StatusPill>
+                  : <StatusPill tone="green"><span className="w-1.5 h-1.5 rounded-full bg-emerald-500 pulse-dot" /> READY</StatusPill>}
+              </td>
+              <td className={`py-3.5 px-4 font-extrabold ${scoreTone(k.securityScore)}`}>{k.securityScore === null ? "—" : `${k.securityScore} / 100`}</td>
+              <td className="py-3.5 px-4 text-[#475569] font-medium">{k.vulnerabilityCount === null ? "Not scanned yet" : `${k.vulnerabilityCount} found`}</td>
+              <td className="py-3.5 pl-4 text-right">
+                <button onClick={() => onView(k)} className="inline-flex items-center gap-1 text-[13px] font-semibold text-[#2563EB] hover:text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] px-3 py-1.5 rounded-lg transition-colors">
+                  <FileText size={13} /> {k.reportId || k.status === "EXPIRED" ? "View Report" : k.status === "SCANNING" ? "Live Scan" : "Waiting for SDK"}
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function Dashboard({ go, toast }: { go: (p: string) => void; toast: (m: string) => void }) {
+  const [tab, setTab] = useState<"overview" | "history" | "billing">("overview");
+  const [project, setProject] = useState("my-api");
+  const [framework, setFramework] = useState("express");
+  const [backendOnline, setBackendOnline] = useState<boolean | null>(null);
+  const [aiInfo, setAiInfo] = useState("");
+  const [keys, setKeys] = useState<KeyListItem[]>([]);
+  const [generated, setGenerated] = useState<GeneratedKey | null>(null);
+  const [activeKeyId, setActiveKeyId] = useState<string | null>(null);
+  const [scan, setScan] = useState<ScanStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [passiveUrl, setPassiveUrl] = useState("https://kun.uz");
+  const termRef = useRef<HTMLDivElement>(null);
+
+  const loadKeys = useCallback(async () => {
+    try {
+      const h = await api.health();
+      setBackendOnline(true);
+      setAiInfo(h.ai === "gemini" ? `Gemini (${h.model})` : "local analyst — set GEMINI_API_KEY for Gemini");
+      setKeys(await api.listKeys());
+      return true;
+    } catch {
+      setBackendOnline(false);
+      return false;
+    }
+  }, []);
+
+  useEffect(() => { void loadKeys(); }, [loadKeys]);
+
+  // Poll the active scan until it completes (report present) or the key burns.
+  useEffect(() => {
+    if (!activeKeyId) return;
+    let stopped = false;
+    let timer: number | undefined;
+    const tick = async () => {
+      try {
+        const s = await api.scanStatus(activeKeyId);
+        if (stopped) return;
+        setScan(s);
+        if (s.report) {
+          toast(`Scan complete — score ${s.report.securityScore}/100, key burned`);
+          void loadKeys();
+          return;
+        }
+        timer = window.setTimeout(tick, 1500);
+      } catch {
+        if (!stopped) timer = window.setTimeout(tick, 2500);
+      }
+    };
+    void tick();
+    return () => { stopped = true; window.clearTimeout(timer); };
+  }, [activeKeyId, loadKeys, toast]);
+
+  useEffect(() => { termRef.current?.scrollTo({ top: termRef.current.scrollHeight, behavior: "smooth" }); }, [scan?.logs.length]);
+
+  const generate = async () => {
+    if (backendOnline === false) { toast(`Backend offline — run: npm run server`); return; }
+    setBusy(true);
+    try {
+      const g = await api.generateKey(project.trim() || "unnamed-project");
+      setGenerated(g);
+      setActiveKeyId(g.id);
+      setScan(null);
+      toast("One-time key minted by backend (status READY)");
+      await loadKeys();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Key generation failed");
+    } finally { setBusy(false); }
+  };
+
+  const runDemo = async () => {
+    if (backendOnline === false) { toast(`Backend offline — run: npm run server`); return; }
+    setBusy(true);
+    try {
+      const r = await api.runDemoScan(project.trim() || "demo-vulnerable-app");
+      setGenerated({
+        id: r.keyId, key: r.key, status: r.status, projectName: project.trim() || "demo-vulnerable-app",
+        createdAt: new Date().toISOString(),
+        integration: { install: "", code: "", note: "" },
+      });
+      setActiveKeyId(r.keyId);
+      setScan(null);
+      toast(`Demo app spawned on :${r.demoPort} — SDK handshake in ~2s, real probes running`);
+      await loadKeys();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Demo scan failed to start");
+    } finally { setBusy(false); }
+  };
+
+  const runPassive = async () => {
+    if (backendOnline === false) { toast(`Backend offline — run: npm run server`); return; }
+    setBusy(true);
+    try {
+      const r = await api.passiveScan(passiveUrl.trim());
+      setGenerated({
+        id: r.keyId, key: r.key, status: r.status, projectName: `${new URL(r.targetUrl).hostname} (passive audit)`,
+        createdAt: new Date().toISOString(), integration: { install: "", code: "", note: "" },
+      });
+      setActiveKeyId(r.keyId);
+      setScan(null);
+      toast("Passive audit started — one GET request, headers only");
+      await loadKeys();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Passive audit failed to start");
+    } finally { setBusy(false); }
+  };
+
+  const viewKey = (k: KeyListItem) => {
+    if (k.reportId || k.status === "EXPIRED") { go(`/report/${k.id}`); return; }
+    setActiveKeyId(k.id);
+    setTab("overview");
+    toast(k.status === "SCANNING" ? "Showing live scan progress" : "Key is READY — start your app with the SDK to trigger the handshake");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const snippet = useMemo(() => snippetFor(framework, generated?.key ?? ""), [framework, generated?.key]);
+  const readyCount = keys.filter((k) => k.status === "READY").length;
+  const scanning = scan?.status === "SCANNING";
+  const doneSteps = scan ? scan.steps.filter((s) => s.status === "done").length : 0;
+  const progress = scan ? Math.round(((doneSteps + (scan.steps.some((s) => s.status === "running") ? 0.5 : 0)) / Math.max(1, scan.steps.length)) * 100) : 0;
+
+  const navItems = [
+    { id: "overview" as const, label: "Overview & New Scan", icon: LayoutDashboard },
+    { id: "history" as const, label: "Audit History", icon: History },
+    { id: "billing" as const, label: "Billing / Keys", icon: CreditCard },
+  ];
+
+  return (
+    <div className="min-h-screen bg-[#F8FAFC] flex flex-col lg:flex-row">
+      <aside className="lg:w-[248px] shrink-0 bg-white border-b lg:border-b-0 lg:border-r border-[#E2E8F0] lg:sticky lg:top-0 lg:h-screen flex flex-col no-print">
+        <div className="p-4 lg:p-5 border-b border-[#E2E8F0] flex items-center justify-between">
+          <Logo onClick={() => go("/")} />
+          <button onClick={() => go("/")} className="lg:hidden text-xs font-semibold text-[#2563EB]">← Site</button>
+        </div>
+        <nav className="flex lg:flex-col gap-1 px-3 py-3 overflow-x-auto thin-scroll">
+          {navItems.map((it) => (
+            <button key={it.id} onClick={() => setTab(it.id)} className={`flex items-center gap-2.5 whitespace-nowrap text-sm font-semibold px-3 py-2.5 rounded-lg transition-colors ${tab === it.id ? "bg-[#EFF6FF] text-[#2563EB]" : "text-[#475569] hover:bg-[#F8FAFC] hover:text-[#0F172A]"}`}>
+              <it.icon size={17} /> {it.label}
+              {it.id === "billing" && readyCount > 0 && <span className="ml-auto text-[11px] font-bold bg-[#EFF6FF] text-[#2563EB] border border-[#BFDBFE] px-1.5 py-0.5 rounded-md">{readyCount} ready</span>}
+            </button>
+          ))}
+          <button onClick={() => go("/docs")} className="flex items-center gap-2.5 whitespace-nowrap text-sm font-semibold px-3 py-2.5 rounded-lg text-[#475569] hover:bg-[#F8FAFC] hover:text-[#0F172A] transition-colors">
+            <BookOpen size={17} /> SDK Documentation
+          </button>
+        </nav>
+        <div className="mt-auto p-4 hidden lg:block">
+          <div className="rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] p-4">
+            <div className="flex items-center gap-2 text-sm font-bold text-[#0F172A]"><span className={`w-2 h-2 rounded-full ${backendOnline ? "bg-emerald-500 pulse-dot" : "bg-red-500"}`} /> Backend {api.base}</div>
+            <div className="mt-1 text-xs text-[#475569] leading-relaxed">
+              {backendOnline === null ? "Checking…" : backendOnline ? `Online · AI: ${aiInfo}` : "Offline — run `npm run server` in a terminal."}
+            </div>
+            <div className="mt-2 font-mono text-[11px] text-[#475569]">{keys.length} key(s) in SQLite · {readyCount} READY</div>
+          </div>
+          <button onClick={() => go("/")} className="mt-3 text-xs font-semibold text-[#94A3B8] hover:text-[#475569]">← Back to landing page</button>
+        </div>
+      </aside>
+
+      <main className="flex-1 min-w-0">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
+          {backendOnline === false && (
+            <div className="mb-5 rounded-2xl border border-red-200 bg-red-50 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center gap-3 fade-up">
+              <TriangleAlert size={22} className="text-red-500 shrink-0" />
+              <div className="flex-1 text-sm text-[#7F1D1D]">
+                <b>Real backend not reachable at {api.base}.</b> Start it in a terminal: <span className="font-mono font-bold bg-white border border-red-200 rounded px-1.5 py-0.5">npm run server</span> — then retry. Nothing on this page is simulated.
+              </div>
+              <button onClick={() => void loadKeys()} className="shrink-0 inline-flex items-center gap-2 bg-red-600 hover:bg-red-700 text-white text-sm font-semibold px-4 py-2.5 rounded-lg"><RotateCcw size={15} /> Retry</button>
+            </div>
+          )}
+
+          {tab === "billing" ? (
+            <div className="fade-up">
+              <h1 className="text-2xl font-extrabold tracking-tight">Billing / Keys</h1>
+              <p className="text-sm text-[#475569] mt-1">Pay-per-scan in the hosted product. In this self-hosted build, keys are minted locally by the backend and stored in SQLite (<span className="font-mono">data/debughunter.db</span>) — status is always server-truth.</p>
+              <div className="mt-6 bg-white border border-[#E2E8F0] rounded-2xl p-5 sm:p-6">
+                <h3 className="font-bold flex items-center gap-2"><KeyRound size={17} className="text-[#2563EB]" /> All keys (GET /api/keys)</h3>
+                <div className="mt-4"><AuditTable keys={keys} onView={viewKey} /></div>
+                <div className="mt-4 flex flex-wrap gap-2.5">
+                  <button onClick={() => setTab("overview")} className="inline-flex items-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold px-4 py-2.5 rounded-lg"><KeyRound size={15} /> Generate a one-time key</button>
+                  <button onClick={() => void loadKeys()} className="inline-flex items-center gap-2 bg-white border border-[#E2E8F0] hover:border-slate-300 text-sm font-semibold px-4 py-2.5 rounded-lg"><RotateCcw size={15} /> Refresh from backend</button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-end justify-between gap-3">
+                <div>
+                  <h1 className="text-2xl sm:text-[28px] font-extrabold tracking-tight">{tab === "history" ? "Audit History" : "Developer Dashboard"}</h1>
+                  <p className="text-sm text-[#475569] mt-1">{tab === "history" ? "Straight from SQLite via GET /api/keys — burned keys stay burned, reports stay forever." : "Mint a real one-time key, attach the SDK to your app (or run the demo target), and watch live HTTP probes hit it."}</p>
+                </div>
+                <StatusPill tone={backendOnline ? "green" : "red"}>{backendOnline === null ? "checking backend…" : backendOnline ? `backend online · ${aiInfo}` : "backend offline"}</StatusPill>
+              </div>
+
+              {tab === "overview" && (
+                <>
+                  <section className="mt-6 bg-white border border-[#E2E8F0] rounded-2xl p-5 sm:p-6">
+                    <div className="flex items-center gap-2.5">
+                      <span className="grid place-items-center w-9 h-9 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] text-[#2563EB]"><Radar size={18} /></span>
+                      <div>
+                        <h2 className="font-bold text-lg leading-tight">Start New Security Audit</h2>
+                        <p className="text-xs text-[#94A3B8]">Real key from POST /api/keys/generate · stored in SQLite</p>
+                      </div>
+                    </div>
+
+                    <div className="mt-5 grid sm:grid-cols-2 gap-4">
+                      <label className="block">
+                        <span className="text-xs font-bold tracking-wide text-[#0F172A]">PROJECT NAME</span>
+                        <input value={project} onChange={(e) => setProject(e.target.value)} placeholder="my-awesome-api" className="mt-1.5 w-full font-mono text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl px-3.5 py-3 outline-none focus:border-[#2563EB] focus:bg-white focus:ring-2 focus:ring-[#2563EB]/15 transition" />
+                      </label>
+                      <label className="block">
+                        <span className="text-xs font-bold tracking-wide text-[#0F172A]">FRAMEWORK</span>
+                        <div className="mt-1.5 grid grid-cols-3 gap-1.5 p-1.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl">
+                          {[["express", "Express"], ["fastify", "Fastify"], ["nextjs", "Next.js API"]].map(([id, label]) => (
+                            <button key={id} onClick={() => setFramework(id)} className={`text-[12px] font-semibold px-2 py-2 rounded-lg transition-colors ${framework === id ? "bg-white text-[#2563EB] border border-[#BFDBFE] shadow-sm" : "text-[#475569] border border-transparent hover:text-[#0F172A]"}`}>{label}</button>
+                          ))}
+                        </div>
+                      </label>
+                    </div>
+
+                    <div className="mt-4 flex flex-col sm:flex-row flex-wrap gap-3">
+                      <button onClick={() => void generate()} disabled={busy || backendOnline === false} className="inline-flex items-center justify-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-40 text-white text-sm font-semibold px-5 py-3 rounded-xl transition-colors">
+                        {busy ? <LoaderCircle size={16} className="animate-spin" /> : <KeyRound size={16} />} Generate One-Time API Key
+                      </button>
+                      <button onClick={() => void runDemo()} disabled={busy || backendOnline === false} className="inline-flex items-center justify-center gap-2 bg-[#0F172A] hover:bg-[#1E293B] disabled:opacity-40 text-white text-sm font-semibold px-5 py-3 rounded-xl transition-colors">
+                        <Play size={16} /> Run Real Scan on Demo App
+                      </button>
+                    </div>
+                    <p className="mt-2.5 text-xs text-[#94A3B8]">“Run Real Scan” spawns the bundled vulnerable app (auto port ≥4100) with the SDK attached; it handshakes in ~2s and the backend probes it with live HTTP. Or generate a key and attach the SDK to your own app, then just wait here — polling starts automatically.</p>
+
+                    <div className="mt-4 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
+                      <div className="text-sm font-bold flex items-center gap-2"><Shield size={15} className="text-[#2563EB]" /> Passive header audit — any public URL</div>
+                      <p className="mt-1 text-xs text-[#475569] leading-relaxed">Bitta GET so‘rovi bilan faqat HTTP sarlavhalari va cookie bayroqlarini tekshiradi. Hech qanday hujum yuborilmaydi — shuning uchun ruxsatsiz begona saytlar (masalan, kun.uz) uchun ham xavfsiz: ball faqat sarlavhalar hayotiyiligini baholaydi, to‘liq pentest emas.</p>
+                      <div className="mt-3 flex flex-col sm:flex-row gap-2.5">
+                        <input value={passiveUrl} onChange={(e) => setPassiveUrl(e.target.value)} placeholder="https://kun.uz" className="flex-1 min-w-0 font-mono text-sm bg-white border border-[#E2E8F0] rounded-xl px-3.5 py-2.5 outline-none focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/15 transition" />
+                        <button onClick={() => void runPassive()} disabled={busy || backendOnline === false} className="inline-flex items-center justify-center gap-2 bg-white border border-[#2563EB] text-[#2563EB] hover:bg-[#2563EB] hover:text-white disabled:opacity-40 text-sm font-semibold px-4 py-2.5 rounded-xl transition-colors shrink-0">
+                          <ShieldCheck size={15} /> Passive Audit
+                        </button>
+                      </div>
+                    </div>
+
+                    {generated ? (
+                      <div className="mt-4 rounded-xl bg-[#0B1220] border border-[#1E293B] px-4 py-3.5 flex flex-wrap items-center gap-3">
+                        <span className="font-mono text-sm sm:text-[15px] font-semibold text-white break-all flex-1 min-w-[200px]">{generated.key}</span>
+                        <CopyBtn text={generated.key} label="Copy Key" dark toast={toast} />
+                        {scan?.status === "EXPIRED" ? <StatusPill tone="red"><Flame size={11} /> EXPIRED (USED)</StatusPill>
+                          : scanning ? <StatusPill tone="amber"><LoaderCircle size={11} className="animate-spin" /> SCANNING…</StatusPill>
+                          : <StatusPill tone="green"><span className="w-1.5 h-1.5 rounded-full bg-emerald-500 pulse-dot" /> READY TO CONNECT</StatusPill>}
+                      </div>
+                    ) : (
+                      <div className="mt-4 rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] px-4 py-4 text-sm text-[#475569] flex items-center gap-2.5">
+                        <KeyRound size={16} className="text-[#94A3B8] shrink-0" /> No key generated in this session yet — mint one above. It comes straight from the backend database.
+                      </div>
+                    )}
+
+                    <div className="mt-5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                        <h3 className="text-sm font-bold flex items-center gap-2"><Code size={15} className="text-[#2563EB]" /> Quick Integration — real SDK</h3>
+                        <CopyBtn text={`${snippet.install}\n${snippet.code}`} label="Copy snippet" toast={toast} />
+                      </div>
+                      <CodeBlock tone="dark" title={snippet.install} code={snippet.code} />
+                      <div className="mt-2.5 flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-[#94A3B8]">
+                        <span className="inline-flex items-center gap-1.5"><Lock size={12} /> Runtime-only · routes mapped in-process</span>
+                        <span className="inline-flex items-center gap-1.5"><Flame size={12} /> Key burns when the backend seals the report</span>
+                        <button onClick={() => go("/docs")} className="font-semibold text-[#2563EB] hover:text-[#1D4ED8]">Full SDK docs →</button>
+                      </div>
+                    </div>
+                  </section>
+
+                  {/* Live scan monitor — real backend state */}
+                  <section className="mt-5 bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
+                    <div className="px-5 sm:px-6 py-4 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3">
+                      <h3 className="font-bold flex items-center gap-2"><Terminal size={17} className="text-[#2563EB]" /> Live Scan Monitor</h3>
+                      {scan?.status === "EXPIRED" ? <StatusPill tone="red"><Flame size={11} /> KEY BURNED</StatusPill>
+                        : scanning ? <StatusPill tone="amber"><LoaderCircle size={11} className="animate-spin" /> SCANNING · {progress}%</StatusPill>
+                        : scan ? <StatusPill tone="slate">WAITING FOR SDK HANDSHAKE</StatusPill>
+                        : <StatusPill tone="slate">NO ACTIVE SCAN</StatusPill>}
+                    </div>
+                    <div className="h-1.5 bg-[#F1F5F9]"><div className="h-full bg-[#2563EB] transition-all duration-500" style={{ width: `${progress}%` }} /></div>
+                    <div className="grid lg:grid-cols-[300px_1fr]">
+                      <ol className="p-5 space-y-4 border-b lg:border-b-0 lg:border-r border-[#E2E8F0]">
+                        {(scan?.steps ?? []).map((s) => {
+                          const done = s.status === "done";
+                          const running = s.status === "running";
+                          return (
+                            <li key={s.id} className="flex gap-3">
+                              <span className={`grid place-items-center w-7 h-7 rounded-full border shrink-0 mt-0.5 ${done ? "bg-emerald-500 border-emerald-500 text-white" : running ? "border-[#2563EB] text-[#2563EB] bg-[#EFF6FF]" : s.status === "error" ? "border-red-400 text-red-500 bg-red-50" : "border-[#E2E8F0] text-[#94A3B8] bg-white"}`}>
+                                {done ? <Check size={14} strokeWidth={3} /> : running ? <LoaderCircle size={15} className="animate-spin" /> : s.status === "error" ? <X size={13} /> : <span className="text-[11px] font-bold">·</span>}
+                              </span>
+                              <div>
+                                <div className={`text-sm font-semibold leading-snug ${done || running ? "text-[#0F172A]" : "text-[#94A3B8]"}`}>{s.label}{running ? " — running…" : ""}</div>
+                                {(done || running) && s.detail && <div className="text-xs mt-0.5 font-mono text-[#94A3B8]">{s.detail}</div>}
+                              </div>
+                            </li>
+                          );
+                        })}
+                        {!scan && (
+                          <li className="text-sm text-[#94A3B8] leading-relaxed">Steps appear here once a key is generated. Polling <span className="font-mono text-xs">GET /api/scans/:keyId/status</span> every ~1.5s.</li>
+                        )}
+                      </ol>
+                      <div ref={termRef} className="bg-[#0B1220] h-[300px] overflow-y-auto thin-scroll-dark p-4 sm:p-5 font-mono text-[12.5px] leading-[1.8]">
+                        {scan && scan.logs.length > 0 ? (
+                          <>
+                            {scan.logs.map((l, i) => (
+                              <div key={i} className="flex gap-3 whitespace-pre-wrap break-all">
+                                <span className="text-slate-600 shrink-0">[{l.ts}]</span>
+                                <span className={l.level === "crit" ? "text-red-400" : l.level === "warn" ? "text-amber-300" : l.level === "ok" ? "text-emerald-300" : "text-slate-300"}>{l.text}</span>
+                              </div>
+                            ))}
+                            {scanning && <div className="text-slate-500 cursor-blink">▌</div>}
+                            {scan.status === "EXPIRED" && (
+                              <div className="mt-3 rounded-xl bg-red-500/10 border border-red-500/30 px-4 py-3 text-red-300">🔥 Report sealed in SQLite · one-time key burned server-side. Reuse will now get HTTP 403 forever.</div>
+                            )}
+                          </>
+                        ) : (
+                          <div className="text-slate-500">$ debughunter scan — waiting for a key / SDK handshake…<span className="cursor-blink text-slate-300"> ▌</span></div>
+                        )}
+                      </div>
+                    </div>
+                    {scan?.error && scan.status !== "EXPIRED" && (
+                      <div className="px-5 sm:px-6 py-3 bg-red-50 border-t border-red-100 text-sm text-red-700 flex items-center gap-2"><TriangleAlert size={15} /> {scan.error}</div>
+                    )}
+                    {scan?.status === "EXPIRED" && scan.report && (
+                      <div className="px-5 sm:px-6 py-4 bg-emerald-50 border-t border-emerald-100 flex flex-col sm:flex-row items-center justify-between gap-3 fade-up">
+                        <div className="text-sm"><b>Scan complete.</b> <span className="text-[#475569]">{scan.report.vulnerabilities.length} vulnerabilities · score {scan.report.securityScore}/100 · AI: {scan.report.aiProvider}.</span></div>
+                        <button onClick={() => go(`/report/${scan.keyId}`)} className="inline-flex items-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold px-5 py-3 rounded-xl shrink-0 transition-colors">View AI Security Report <ArrowRight size={16} /></button>
+                      </div>
+                    )}
+                  </section>
+                </>
+              )}
+
+              <section className="mt-5 bg-white border border-[#E2E8F0] rounded-2xl p-5 sm:p-6">
+                <div className="flex items-center justify-between gap-3">
+                  <h3 className="font-bold flex items-center gap-2"><History size={17} className="text-[#2563EB]" /> Audit History</h3>
+                  {tab === "overview" && <button onClick={() => setTab("history")} className="text-sm font-semibold text-[#2563EB] hover:text-[#1D4ED8]">View all →</button>}
+                </div>
+                <AuditTable keys={keys} onView={viewKey} />
+                <p className="mt-3 text-xs text-[#94A3B8]">Source: GET /api/keys (SQLite). EXPIRED keys are permanently burned — handshake attempts with them return 403.</p>
+              </section>
+            </>
+          )}
+        </div>
+      </main>
+    </div>
+  );
+}
+
+/* ------------------------------ report ------------------------------ */
+function Report({ keyId, go, toast }: { keyId: string; go: (p: string) => void; toast: (m: string) => void }) {
+  const [scan, setScan] = useState<ScanStatus | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [filter, setFilter] = useState<"All" | Severity>("All");
+  const [selectedRef, setSelectedRef] = useState<string | null>(null);
+  const [fixTab, setFixTab] = useState<"patch" | "vuln">("patch");
+  const [fixed, setFixed] = useState<Set<string>>(new Set());
+  const [showPassed, setShowPassed] = useState(false);
+
+  useEffect(() => {
+    let stopped = false;
+    let timer: number | undefined;
+    const tick = async () => {
+      try {
+        const s = await api.scanStatus(keyId);
+        if (stopped) return;
+        setScan(s);
+        setLoadError(null);
+        if (!s.report) timer = window.setTimeout(tick, 1800);
+      } catch (e) {
+        if (stopped) return;
+        setLoadError(e instanceof Error ? e.message : "Could not load scan");
+        timer = window.setTimeout(tick, 3000);
+      }
+    };
+    void tick();
+    return () => { stopped = true; window.clearTimeout(timer); };
+  }, [keyId]);
+
+  const report = scan?.report ?? null;
+  const findings = useMemo(() => report?.vulnerabilities ?? [], [report]);
+  const counts = useMemo(() => ({
+    CRITICAL: findings.filter((f) => f.severity === "CRITICAL").length,
+    HIGH: findings.filter((f) => f.severity === "HIGH").length,
+    MEDIUM: findings.filter((f) => f.severity === "MEDIUM").length,
+    LOW: findings.filter((f) => f.severity === "LOW").length,
+  }), [findings]);
+  const filtered = filter === "All" ? findings : findings.filter((f) => f.severity === filter);
+  const selected = findings.find((f) => f.ref === selectedRef) ?? filtered[0] ?? findings[0];
+  const toggleFixed = (ref: string) => setFixed((prev) => { const n = new Set(prev); if (n.has(ref)) n.delete(ref); else { n.add(ref); toast("Finding marked as fixed"); } return n; });
+
+  const header = (
+    <div className="min-h-screen bg-[#F8FAFC]">
+      <TopNav go={go} goAnchor={(id) => { go("/"); setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth" }), 80); }} toast={toast} />
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
+        <button onClick={() => go("/dashboard")} className="no-print text-sm font-semibold text-[#2563EB] hover:text-[#1D4ED8]">← Back to Dashboard</button>
+        {headerBody()}
+      </main>
+    </div>
+  );
+
+  function headerBody() {
+    if (loadError && !scan) {
+      return (
+        <div className="mt-8 max-w-xl mx-auto text-center bg-white border border-red-200 rounded-2xl p-8 fade-up">
+          <TriangleAlert size={32} className="mx-auto text-red-500" />
+          <h1 className="mt-3 text-xl font-extrabold">Could not load this scan</h1>
+          <p className="mt-2 text-sm text-[#475569]">{loadError}. Is the backend running? Start it with <span className="font-mono font-semibold">npm run server</span> (port 4000), then this page will auto-retry.</p>
+          <button onClick={() => go("/dashboard")} className="mt-5 inline-flex items-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold px-5 py-3 rounded-xl"><LayoutDashboard size={16} /> Go to Dashboard</button>
+        </div>
+      );
+    }
+    if (!scan) {
+      return <div className="mt-16 flex items-center justify-center gap-3 text-[#475569] font-semibold"><LoaderCircle size={20} className="animate-spin text-[#2563EB]" /> Loading scan from backend…</div>;
+    }
+    if (!report) {
+      return (
+        <div className="mt-8 max-w-xl mx-auto text-center bg-white border border-[#E2E8F0] rounded-2xl p-8 fade-up">
+          <span className="mx-auto grid place-items-center w-16 h-16 rounded-2xl bg-[#EFF6FF] border border-[#BFDBFE] text-[#2563EB]"><Radar size={28} /></span>
+          <h1 className="mt-5 text-2xl font-extrabold">Scan for {scan.projectName} is {scan.status === "SCANNING" ? "running" : "waiting"}</h1>
+          <p className="mt-2 text-sm text-[#475569]">
+            {scan.status === "READY"
+              ? <>Key <span className="font-mono">{scan.keyMasked}</span> is READY. Attach the SDK to your app (or run the demo scan) — the handshake triggers real probes and this page turns into the report automatically.</>
+              : <>Live probes are running against the target. This page polls the backend and will render the report the moment it seals.</>}
+          </p>
+          <div className="mt-5 text-left max-w-md mx-auto space-y-2">
+            {scan.steps.map((s) => (
+              <div key={s.id} className="flex items-center gap-2.5 text-sm">
+                {s.status === "done" ? <CircleCheck size={16} className="text-emerald-500" /> : s.status === "running" ? <LoaderCircle size={16} className="animate-spin text-[#2563EB]" /> : <span className="w-4 h-4 rounded-full border border-[#E2E8F0] inline-block" />}
+                <span className={s.status === "pending" ? "text-[#94A3B8]" : "text-[#0F172A] font-medium"}>{s.label}</span>
+              </div>
+            ))}
+          </div>
+          <button onClick={() => go("/dashboard")} className="mt-6 inline-flex items-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold px-6 py-3 rounded-xl"><Play size={16} /> Open Dashboard Monitor</button>
+        </div>
+      );
+    }
+
+    const verdict = report.securityScore >= 80 ? "Passing" : report.securityScore >= 60 ? "Needs Attention" : "Critical Risk";
+    const verdictTone = report.securityScore >= 80 ? "text-emerald-600" : report.securityScore >= 60 ? "text-amber-600" : "text-red-600";
+    return (
+      <>
+        <div className="mt-3 bg-white border border-[#E2E8F0] rounded-2xl p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center gap-6">
+          <div className="flex items-center gap-5 flex-1 min-w-0">
+            <ScoreGauge score={report.securityScore} />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight truncate">{scan.projectName}</h1>
+                <StatusPill tone="red"><Flame size={11} /> Key Burned &amp; Expired</StatusPill>
+              </div>
+              <p className="mt-1 text-sm text-[#475569]">AI Security Report · {formatDate(report.createdAt)} · target <span className="font-mono">{report.targetUrl}</span></p>
+              <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 font-mono text-xs text-[#94A3B8]">
+                <span>key: {scan.keyMasked}</span><span>{report.discoveredEndpoints.length} routes</span><span>{report.checksRun} checks run</span><span>AI: {report.aiProvider}</span>
+              </div>
+              <div className={`mt-2.5 text-sm font-bold ${verdictTone}`}>Overall score {report.securityScore} / 100 — {verdict}</div>
+              {findings.length > 0 && (
+                <div className="mt-2 flex items-center gap-2 text-xs text-[#475569]">
+                  <span className="font-semibold">Remediation:</span>
+                  <span className="flex-1 max-w-[180px] h-2 rounded-full bg-[#F1F5F9] overflow-hidden"><span className="block h-full bg-emerald-500 transition-all" style={{ width: `${(fixed.size / findings.length) * 100}%` }} /></span>
+                  <span className="font-mono">{fixed.size}/{findings.length} fixed</span>
+                </div>
+              )}
+            </div>
+          </div>
+          <div className="flex lg:flex-col gap-2.5 shrink-0 no-print">
+            <button onClick={() => { toast("Preparing PDF export…"); setTimeout(() => window.print(), 350); }} className="flex-1 lg:flex-none inline-flex items-center justify-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold px-5 py-3 rounded-xl transition-colors"><Download size={16} /> Export PDF</button>
+            <CopyBtn text={window.location.href} label="Copy Report Link" toast={toast} />
+          </div>
+        </div>
+
+        <div className="mt-5 grid grid-cols-2 lg:grid-cols-5 gap-4">
+          {[
+            { label: "Critical", sev: "CRITICAL" as Severity, n: counts.CRITICAL, icon: ShieldAlert, cls: "bg-red-50 border-red-200 text-red-600", bar: "bg-red-500" },
+            { label: "High", sev: "HIGH" as Severity, n: counts.HIGH, icon: TriangleAlert, cls: "bg-orange-50 border-orange-200 text-orange-600", bar: "bg-orange-500" },
+            { label: "Medium", sev: "MEDIUM" as Severity, n: counts.MEDIUM, icon: Gauge, cls: "bg-yellow-50 border-yellow-200 text-yellow-700", bar: "bg-yellow-500" },
+            { label: "Low", sev: "LOW" as Severity, n: counts.LOW, icon: CircleCheck, cls: "bg-sky-50 border-sky-200 text-sky-600", bar: "bg-sky-500" },
+            { label: "Passed Checks", sev: null as Severity | null, n: report.passedChecks.length, icon: CircleCheck, cls: "bg-emerald-50 border-emerald-200 text-emerald-600", bar: "bg-emerald-500" },
+          ].map((m) => (
+            <button key={m.label} onClick={() => { if (m.sev) setFilter(m.sev); else setShowPassed((v) => !v); }} className="text-left bg-white border border-[#E2E8F0] rounded-2xl p-4 sm:p-5 hover:border-slate-300 transition-colors">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold tracking-wide uppercase text-[#475569]">{m.label}</span>
+                <span className={`grid place-items-center w-8 h-8 rounded-lg border ${m.cls}`}><m.icon size={16} /></span>
+              </div>
+              <div className="mt-2 text-3xl font-extrabold">{m.n}</div>
+              <div className="mt-2 h-1.5 rounded-full bg-[#F1F5F9] overflow-hidden"><div className={`h-full ${m.bar} rounded-full`} style={{ width: `${Math.min(100, m.n * 12)}%` }} /></div>
+            </button>
+          ))}
+        </div>
+
+        {report.discoveredEndpoints.length > 0 && (
+          <div className="mt-4 flex flex-wrap items-center gap-1.5">
+            <span className="text-xs font-bold text-[#475569] mr-1">DISCOVERED ENDPOINTS ({report.discoveredEndpoints.length}):</span>
+            {report.discoveredEndpoints.slice(0, 14).map((r, i) => (
+              <span key={i} className="font-mono text-[11px] bg-white border border-[#E2E8F0] rounded-md px-2 py-1 text-[#475569]">{r.method} {r.path}</span>
+            ))}
+            {report.discoveredEndpoints.length > 14 && <span className="font-mono text-[11px] text-[#94A3B8]">+{report.discoveredEndpoints.length - 14} more</span>}
+          </div>
+        )}
+
+        {findings.length === 0 ? (
+          <div className="mt-5 bg-white border border-emerald-200 rounded-2xl p-8 text-center fade-up">
+            <CircleCheck size={36} className="mx-auto text-emerald-500" />
+            <h2 className="mt-3 text-xl font-extrabold">No vulnerabilities detected</h2>
+            <p className="mt-1.5 text-sm text-[#475569] max-w-md mx-auto">All {report.checksRun} live probe checks passed against {report.targetUrl}. The SDK-probed app held up — nice work. (Score {report.securityScore}/100.)</p>
+          </div>
+        ) : (
+          <div className="mt-5 grid lg:grid-cols-[380px_1fr] gap-5 items-start pb-4">
+            <section className="bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden lg:sticky lg:top-[84px]">
+              <div className="p-4 border-b border-[#E2E8F0]">
+                <h2 className="font-bold flex items-center gap-2"><ListChecks size={17} className="text-[#2563EB]" /> Vulnerability Explorer</h2>
+                <div className="mt-3 flex flex-wrap gap-1.5" role="tablist" aria-label="Filter by severity">
+                  {(["All", "CRITICAL", "HIGH", "MEDIUM", "LOW"] as const).map((f) => {
+                    const n = f === "All" ? findings.length : counts[f as Severity];
+                    return (
+                      <button key={f} role="tab" aria-selected={filter === f} onClick={() => setFilter(f)} className={`text-xs font-bold px-3 py-1.5 rounded-full border transition-colors ${filter === f ? "bg-[#2563EB] text-white border-[#2563EB]" : "bg-white text-[#475569] border-[#E2E8F0] hover:border-slate-300"}`}>
+                        {f === "All" ? "All" : f[0] + f.slice(1).toLowerCase()} <span className={filter === f ? "text-white/70" : "text-[#94A3B8]"}>({n})</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="max-h-[560px] overflow-y-auto thin-scroll">
+                {filtered.length === 0 && <p className="p-5 text-sm text-[#94A3B8]">No findings at this severity in this scan.</p>}
+                {filtered.map((v) => {
+                  const s = severityStyles[v.severity];
+                  const active = selected?.ref === v.ref;
+                  const isFixed = fixed.has(v.ref);
+                  return (
+                    <button key={v.ref} onClick={() => { setSelectedRef(v.ref); setFixTab("patch"); }} className={`w-full text-left px-4 py-3.5 border-b border-[#F1F5F9] border-l-4 last:border-b-0 transition-colors ${s.border} ${active ? "bg-[#EFF6FF]" : "hover:bg-[#F8FAFC]"}`}>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className={`text-[10px] font-extrabold tracking-wide px-1.5 py-0.5 rounded border ${s.badge}`}>[{v.severity}]</span>
+                        <span className="font-mono text-[11px] text-[#94A3B8]">{v.method} {v.endpoint}</span>
+                        {isFixed && <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded"><Check size={10} strokeWidth={3} /> FIXED</span>}
+                      </div>
+                      <div className={`mt-1.5 text-sm font-semibold leading-snug ${isFixed ? "line-through text-[#94A3B8]" : "text-[#0F172A]"}`}>{v.title}</div>
+                      <div className="mt-1 text-xs text-[#94A3B8] font-mono">{v.cwe} · {[v.evidence.statusCodes.join(", ")].filter(Boolean).join("")} · evidence attached</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {selected && (
+              <section key={selected.ref} className="bg-white border border-[#E2E8F0] rounded-2xl p-5 sm:p-6 fade-up min-w-0">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className={`text-[11px] font-extrabold tracking-wide px-2 py-1 rounded-md border ${severityStyles[selected.severity].badge}`}>[{selected.severity}]</span>
+                      <span className="font-mono text-xs font-semibold text-[#2563EB] bg-[#EFF6FF] border border-[#BFDBFE] px-2 py-1 rounded-md">{selected.method} {selected.endpoint}</span>
+                      <span className="font-mono text-xs text-[#94A3B8]">{selected.cwe}</span>
+                    </div>
+                    <h2 className="mt-3 text-xl sm:text-2xl font-extrabold tracking-tight leading-snug">{selected.title}</h2>
+                  </div>
+                  <button onClick={() => toggleFixed(selected.ref)} className={`no-print shrink-0 inline-flex items-center gap-2 text-sm font-semibold px-4 py-2.5 rounded-xl border transition-colors ${fixed.has(selected.ref) ? "bg-emerald-600 border-emerald-600 text-white hover:bg-emerald-700" : "bg-white border-[#E2E8F0] hover:border-emerald-400 text-[#0F172A]"}`}>
+                    {fixed.has(selected.ref) ? <><Check size={15} strokeWidth={3} /> Marked Fixed</> : <><CircleCheck size={15} /> Mark as Fixed</>}
+                  </button>
+                </div>
+
+                <div className="mt-6">
+                  <h3 className="text-sm font-bold flex items-center gap-2"><Bug size={16} className="text-red-500" /> How AI Broke In — Real Probe Evidence</h3>
+                  <p className="mt-2 text-[15px] leading-relaxed text-[#334155]">{selected.attackVector}</p>
+                  <div className="mt-3">
+                    <CodeBlock tone="dark" title={`evidence · ${selected.method} ${selected.endpoint} → ${selected.evidence.statusCodes.join(", ") || "—"}`} code={[
+                      selected.evidence.payload ? `REQUEST\n${selected.evidence.payload}` : null,
+                      selected.evidence.responseSnippet ? `RESPONSE\n${selected.evidence.responseSnippet}` : null,
+                      selected.evidence.detail,
+                    ].filter(Boolean).join("\n\n")} />
+                  </div>
+                </div>
+
+                <div className="mt-5 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] p-4">
+                  <h3 className="text-sm font-bold flex items-center gap-2 text-[#1D4ED8]"><ShieldAlert size={16} /> Business Impact</h3>
+                  <p className="mt-1.5 text-sm leading-relaxed text-[#334155]">{selected.businessImpact}</p>
+                </div>
+
+                <div className="mt-6">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold flex items-center gap-2"><Sparkles size={16} className="text-[#2563EB]" /> AI Recommended Fix</h3>
+                    <div className="flex items-center gap-1.5 no-print" role="tablist" aria-label="Code view">
+                      <button role="tab" aria-selected={fixTab === "patch"} onClick={() => setFixTab("patch")} className={`text-xs font-bold px-3 py-1.5 rounded-lg border transition-colors ${fixTab === "patch" ? "bg-emerald-600 text-white border-emerald-600" : "bg-white text-[#475569] border-[#E2E8F0] hover:border-slate-300"}`}>AI Patched Code</button>
+                      <button role="tab" aria-selected={fixTab === "vuln"} onClick={() => setFixTab("vuln")} className={`text-xs font-bold px-3 py-1.5 rounded-lg border transition-colors ${fixTab === "vuln" ? "bg-red-600 text-white border-red-600" : "bg-white text-[#475569] border-[#E2E8F0] hover:border-slate-300"}`}>Vulnerable Code</button>
+                    </div>
+                  </div>
+                  <div className="mt-3">
+                    {fixTab === "patch" ? <DiffBlock variant="patch" code={selected.patchedCode} /> : <DiffBlock variant="vuln" code={selected.vulnerableCodeExample} />}
+                  </div>
+                  <div className="mt-3 flex flex-wrap items-center gap-2.5 no-print">
+                    <button onClick={async () => { await copyText(selected.patchedCode); toast("Patch copied — paste it into your app"); }} className="inline-flex items-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold px-4 py-2.5 rounded-xl transition-colors"><Code size={15} /> Copy Fix</button>
+                    <CopyBtn text={selected.vulnerableCodeExample} label="Copy vulnerable code" toast={toast} />
+                    <span className="text-xs text-[#94A3B8] font-mono">generated by {report.aiProvider} · apply patch, then re-scan with a fresh key</span>
+                  </div>
+                </div>
+              </section>
+            )}
+          </div>
+        )}
+
+        <section className="bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
+          <button onClick={() => setShowPassed((v) => !v)} className="w-full flex items-center justify-between px-5 sm:px-6 py-4 text-left" aria-expanded={showPassed}>
+            <span className="font-bold flex items-center gap-2"><CircleCheck size={18} className="text-emerald-500" /> Passed Checks <span className="font-mono text-sm text-[#94A3B8]">({report.passedChecks.length} of {report.checksRun} checks run)</span></span>
+            <ChevronDown size={18} className={`text-[#94A3B8] transition-transform ${showPassed ? "rotate-180" : ""}`} />
+          </button>
+          {showPassed && (
+            <div className="px-5 sm:px-6 pb-5 grid sm:grid-cols-2 gap-x-8 gap-y-2.5 fade-up">
+              {report.passedChecks.length === 0 && <p className="text-sm text-[#94A3B8]">No passed checks recorded for this scan.</p>}
+              {report.passedChecks.map((c, i) => (
+                <div key={i} className="flex items-start gap-2 text-sm text-[#334155]"><CircleCheck size={15} className="text-emerald-500 shrink-0 mt-0.5" />{c}</div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <div className="mt-5 flex flex-col sm:flex-row items-center justify-between gap-3 pb-8">
+          <p className="text-xs text-[#94A3B8] font-mono break-all">report {report.id} · key {scan.keyMasked} burned · target {report.targetUrl} · stored in SQLite</p>
+          <button onClick={() => go("/dashboard")} className="no-print inline-flex items-center gap-2 bg-[#0F172A] hover:bg-[#1E293B] text-white text-sm font-semibold px-5 py-3 rounded-xl transition-colors"><RotateCcw size={15} /> Run Another Real Scan</button>
+        </div>
+      </>
+    );
+  }
+
+  return header;
+}
+
+/* ------------------------------ docs ------------------------------ */
+const FAQS = [
+  { q: "How does the automatic key expiration work?", a: "Keys are minted by POST /api/keys/generate with status READY and stored in SQLite. The SDK handshake (x-debughunter-key header) validates the key and instantly locks it to SCANNING so it cannot be reused concurrently. The moment the report is saved, the backend sets EXPIRED + usedAt. Any later handshake with that key gets 403 'API Key invalid or already expired' — forever." },
+  { q: "Does DebugHunter upload my source code?", a: "No. The SDK is a lightweight in-process middleware. It extracts your live Express route table (app._router.stack) and sends only { baseUrl, routes } to the backend. All probe payloads are generated by the scanner engine. Findings include realistic vulnerable/patched examples, plus Gemini-written fixes based on the real evidence." },
+  { q: "Which AI model generates the patches?", a: "Google Gemini via @google/genai (gemini-2.5-flash) with a strict AppSec system prompt and JSON output, when GEMINI_API_KEY (or GOOGLE_API_KEY) is set in the backend environment. Without a key, a deterministic local analyst generates the same structured report from the real probe evidence — the UI labels which engine produced your report." },
+  { q: "Is it safe to run against staging or production?", a: "Probes use invalid credentials and error-triggering payloads only — the rate-limit test sends wrong passwords, the access test sends no credentials, the injection test sends quote payloads to GET routes and verifies leakage. Most teams run the bundled demo app or staging first. The demo app (port 4001+) exists precisely so you can watch real attacks land safely." },
+  { q: "What happens after I get a report?", a: "Each finding ships with the exact probe replay (method, path, payload, status codes, response snippet) and a copy-paste patch. Apply the fixes, mint a fresh one-time key, and re-scan to verify. Old reports and burned keys stay in GET /api/keys forever." },
+];
+
+function Docs({ go, toast }: { go: (p: string) => void; toast: (m: string) => void }) {
+  const [tab, setTab] = useState(DOC_TABS[0].id);
+  const [openFaq, setOpenFaq] = useState<number | null>(0);
+  const active = DOC_TABS.find((t) => t.id === tab) ?? DOC_TABS[0];
+  return (
+    <div className="bg-white min-h-screen">
+      <TopNav go={go} goAnchor={(id) => { go("/"); setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth" }), 80); }} toast={toast} />
+      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-10 sm:py-14">
+        <div className="inline-flex items-center gap-1.5 text-[11px] font-bold tracking-[0.14em] uppercase text-[#2563EB] bg-[#EFF6FF] border border-[#BFDBFE] px-3 py-1 rounded-full"><BookOpen size={12} /> SDK Documentation</div>
+        <h1 className="mt-4 text-3xl sm:text-4xl font-extrabold tracking-tight">Attach the agent in two lines.</h1>
+        <p className="mt-3 text-lg text-[#475569] max-w-2xl leading-relaxed">Mint a key from the backend, paste it into the middleware, run your app. The SDK handshakes automatically — real probes run against your live endpoints, and the key destroys itself when the report seals.</p>
+
+        <section className="mt-8 border border-[#E2E8F0] rounded-2xl overflow-hidden">
+          <div className="flex overflow-x-auto thin-scroll bg-[#F8FAFC] border-b border-[#E2E8F0]" role="tablist" aria-label="Framework setup">
+            {DOC_TABS.map((t) => (
+              <button key={t.id} role="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)} className={`whitespace-nowrap text-sm font-bold px-5 py-3.5 border-b-2 -mb-px transition-colors ${tab === t.id ? "border-[#2563EB] text-[#2563EB] bg-white" : "border-transparent text-[#475569] hover:text-[#0F172A]"}`}>{t.label}</button>
+            ))}
+          </div>
+          <div className="p-5 sm:p-6" key={active.id}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono text-sm font-semibold bg-[#0B1220] text-emerald-300 px-3.5 py-2 rounded-lg">$ {active.install}</span>
+              <CopyBtn text={`${active.install}\n${active.code}`} label="Copy full setup" toast={toast} />
+            </div>
+            <div className="mt-4">
+              <CodeBlock tone="dark" title={`${active.label} — replace the key with yours`} code={active.code} />
+            </div>
+            <ol className="mt-5 grid sm:grid-cols-3 gap-3 text-sm">
+              {["Start the backend: npm run server (port 4000).", "Mint a key in the dashboard or via POST /api/keys/generate.", "Run your app — handshake, real probes, AI report & key-burn happen automatically."].map((s, i) => (
+                <li key={s} className="flex gap-2.5 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] px-3.5 py-3"><span className="grid place-items-center w-6 h-6 rounded-full bg-[#2563EB] text-white text-xs font-bold shrink-0">{i + 1}</span><span className="text-[#334155] leading-snug">{s}</span></li>
+              ))}
+            </ol>
+          </div>
+        </section>
+
+        <div className="mt-6 grid md:grid-cols-3 gap-5">
+          {[
+            { icon: EyeOff, title: "How we protect your privacy", body: "Runtime-only instrumentation. The SDK sends your route table and baseUrl — no source code, no .env files, no database contents ever leave your machine. Probes are synthetic HTTP requests with invalid credentials." },
+            { icon: Flame, title: "How key expiration works", body: "READY → SCANNING (locked at handshake) → EXPIRED (burned when the report saves to SQLite). Reuse at any later stage returns 403 immediately. There is nothing left to leak or rotate." },
+            { icon: FlaskConical, title: "The sandbox guarantee", body: "Rate-limit probes use wrong passwords, access probes send no credentials, injection probes use error-triggering quotes. Try it risk-free against the bundled vulnerable demo app before pointing it at staging." },
+          ].map((c) => (
+            <div key={c.title} className="border border-[#E2E8F0] rounded-2xl p-6">
+              <span className="grid place-items-center w-11 h-11 rounded-xl bg-[#EFF6FF] border border-[#BFDBFE] text-[#2563EB]"><c.icon size={20} /></span>
+              <h3 className="mt-4 font-bold">{c.title}</h3>
+              <p className="mt-2 text-sm leading-relaxed text-[#475569]">{c.body}</p>
+            </div>
+          ))}
+        </div>
+
+        <section className="mt-6 border border-[#E2E8F0] rounded-2xl p-5 sm:p-6">
+          <h3 className="font-bold flex items-center gap-2"><KeyRound size={17} className="text-[#2563EB]" /> One-time key lifecycle (server-enforced)</h3>
+          <div className="mt-5 grid sm:grid-cols-4 gap-3">
+            {[
+              { icon: KeyRound, t: "READY", d: "Minted by backend", mono: "POST /api/keys/generate" },
+              { icon: Code, t: "SCANNING", d: "Locked at handshake", mono: "x-debughunter-key ✓" },
+              { icon: Radar, t: "Probing", d: "Real HTTP attacks", mono: "15 logins · SQLi · IDOR" },
+              { icon: Flame, t: "EXPIRED", d: "Burned + usedAt set", mono: "403 forever after" },
+            ].map((s, i, arr) => (
+              <div key={s.t} className="relative rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] p-4">
+                <s.icon size={18} className={i === arr.length - 1 ? "text-red-500" : "text-[#2563EB]"} />
+                <div className="mt-2 font-bold text-sm">{s.t}</div>
+                <div className="text-xs text-[#475569]">{s.d}</div>
+                <div className="mt-2 font-mono text-[11px] text-[#94A3B8] truncate">{s.mono}</div>
+                {i < arr.length - 1 && <ArrowRight size={16} className="hidden sm:block absolute -right-[13px] top-1/2 -translate-y-1/2 text-slate-300 z-10" />}
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="mt-10 max-w-3xl">
+          <h2 className="text-2xl font-extrabold tracking-tight">Frequently asked questions</h2>
+          <div className="mt-4 divide-y divide-[#E2E8F0] border border-[#E2E8F0] rounded-2xl overflow-hidden">
+            {FAQS.map((f, i) => (
+              <div key={f.q}>
+                <button onClick={() => setOpenFaq(openFaq === i ? null : i)} className="w-full flex items-center justify-between gap-3 px-5 py-4 text-left font-semibold text-[15px] hover:bg-[#F8FAFC]" aria-expanded={openFaq === i}>
+                  {f.q}
+                  <ChevronDown size={17} className={`text-[#94A3B8] shrink-0 transition-transform ${openFaq === i ? "rotate-180" : ""}`} />
+                </button>
+                {openFaq === i && <p className="px-5 pb-5 text-sm leading-relaxed text-[#475569] fade-up">{f.a}</p>}
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <div className="mt-10 rounded-2xl bg-[#0F172A] text-white p-6 sm:p-8 flex flex-col sm:flex-row items-start sm:items-center gap-4">
+          <div className="flex-1">
+            <div className="text-lg font-bold">Ready to break your own app first?</div>
+            <p className="text-sm text-slate-400 mt-1">Mint a one-time key in the dashboard, or one-click run the demo scan.</p>
+          </div>
+          <button onClick={() => go("/dashboard")} className="inline-flex items-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold text-sm px-5 py-3 rounded-xl shrink-0">Generate Audit Key <ArrowRight size={15} /></button>
+        </div>
+      </main>
+    </div>
+  );
+}
+
+/* ------------------------------ app ------------------------------ */
+export default function App() {
+  const [route, setRoute] = useState<Route>(() => parseRoute());
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const toastTimer = useRef<number | undefined>(undefined);
+
+  const toast = useCallback((m: string) => {
+    setToastMsg(m);
+    window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToastMsg(null), 2800);
+  }, []);
+
+  const go = useCallback((path: string) => {
+    window.history.pushState({}, "", path);
+    setRoute(parseRoute());
+    window.scrollTo({ top: 0 });
+  }, []);
+
+  const goAnchor = useCallback((id: string) => {
+    if (parseRoute().name !== "landing") {
+      window.history.pushState({}, "", "/");
+      setRoute({ name: "landing" });
+      setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth" }), 120);
+    } else {
+      document.getElementById(id)?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPop = () => setRoute(parseRoute());
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
+  const onSampleReport = useCallback(async () => {
+    try {
+      const keys = await api.listKeys();
+      const done = keys.find((k) => k.reportId || k.status === "EXPIRED");
+      if (done) { go(`/report/${done.id}`); return; }
+      toast("No completed scan yet — generating one takes ~15s in the dashboard");
+      go("/dashboard");
+    } catch {
+      toast("Backend offline — start it with: npm run server");
+      go("/dashboard");
+    }
+  }, [go, toast]);
+
+  return (
+    <>
+      {route.name === "landing" && <Landing go={go} goAnchor={goAnchor} toast={toast} onSampleReport={() => void onSampleReport()} />}
+      {route.name === "dashboard" && <Dashboard go={go} toast={toast} />}
+      {route.name === "report" && <Report keyId={route.id ?? ""} go={go} toast={toast} />}
+      {route.name === "docs" && <Docs go={go} toast={toast} />}
+      <Toast msg={toastMsg} />
+    </>
+  );
+}

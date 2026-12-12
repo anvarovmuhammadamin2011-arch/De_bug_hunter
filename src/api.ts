@@ -1,0 +1,118 @@
+const API_BASE = (import.meta.env.VITE_API_URL as string | undefined) || "http://127.0.0.1:4000";
+
+export type KeyStatus = "READY" | "SCANNING" | "EXPIRED";
+export type Severity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
+
+export interface KeyListItem {
+  id: string;
+  projectName: string;
+  status: KeyStatus;
+  createdAt: string;
+  usedAt: string | null;
+  keyMasked: string;
+  reportId: string | null;
+  securityScore: number | null;
+  vulnerabilityCount: number | null;
+  targetUrl: string | null;
+}
+
+export interface GeneratedKey {
+  id: string;
+  key: string;
+  status: KeyStatus;
+  projectName: string;
+  createdAt: string;
+  integration: { install: string; code: string; note: string };
+}
+
+export interface DiscoveredRoute { method: string; path: string; middlewares: string[] }
+
+export interface Evidence {
+  payload?: string;
+  requests?: number;
+  durationMs?: number;
+  statusCodes: number[];
+  responseSnippet?: string;
+  detail?: string;
+}
+
+export interface Vulnerability {
+  ref: string;
+  title: string;
+  severity: Severity;
+  endpoint: string;
+  method: string;
+  cwe: string;
+  attackVector: string;
+  evidence: Evidence;
+  businessImpact: string;
+  vulnerableCodeExample: string;
+  patchedCode: string;
+}
+
+export interface ScanReport {
+  id: string;
+  auditKeyId: string;
+  targetUrl: string;
+  securityScore: number;
+  discoveredEndpoints: DiscoveredRoute[];
+  vulnerabilities: Vulnerability[];
+  passedChecks: string[];
+  checksRun: number;
+  aiProvider: string;
+  createdAt: string;
+}
+
+export interface ScanStep { id: string; label: string; status: "pending" | "running" | "done" | "error"; detail?: string }
+export interface ScanLog { ts: string; level: "info" | "ok" | "warn" | "crit"; text: string }
+
+export interface ScanStatus {
+  keyId: string;
+  status: KeyStatus;
+  keyMasked: string;
+  projectName: string;
+  steps: ScanStep[];
+  logs: ScanLog[];
+  report: ScanReport | null;
+  error: string | null;
+}
+
+async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    headers: { "content-type": "application/json" },
+    ...init,
+  });
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    throw new Error(String(body.error ?? `Request failed (${res.status})`));
+  }
+  return body as T;
+}
+
+export const api = {
+  base: API_BASE,
+  health: () => req<{ ok: boolean; ai: string; model: string }>("/health"),
+  generateKey: (projectName: string) =>
+    req<GeneratedKey>("/api/keys/generate", { method: "POST", body: JSON.stringify({ projectName }) }),
+  listKeys: async (): Promise<KeyListItem[]> => {
+    const r = await req<{ keys: KeyListItem[] }>("/api/keys");
+    return r.keys;
+  },
+  scanStatus: (keyId: string) => req<ScanStatus>(`/api/scans/${encodeURIComponent(keyId)}/status`),
+  passiveScan: (targetUrl: string) =>
+    req<{ keyId: string; key: string; keyMasked: string; status: KeyStatus; targetUrl: string }>("/api/scans/passive", {
+      method: "POST", body: JSON.stringify({ targetUrl }),
+    }),
+  runDemoScan: (projectName: string) =>
+    req<{ keyId: string; key: string; keyMasked: string; baseUrl: string; demoPort: number; status: KeyStatus }>("/api/demo/run-scan", {
+      method: "POST", body: JSON.stringify({ projectName }),
+    }),
+};
+
+export function formatDate(iso: string): string {
+  try {
+    const d = new Date(iso);
+    return d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) + " · " +
+      d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  } catch { return iso; }
+}

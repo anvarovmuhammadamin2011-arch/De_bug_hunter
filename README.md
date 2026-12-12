@@ -1,0 +1,80 @@
+# DebugHunter AI — Real Backend, SDK & Scanner
+
+AI-powered IAST / automated pentesting with a **real** vulnerability engine,
+one-time API key lifecycle in SQLite, an Express SDK middleware, and Gemini
+(`@google/genai`, `gemini-2.5-flash`) patch synthesis.
+
+## Run it (3 terminals, or use the dashboard demo button)
+
+```bash
+npm install
+
+# Terminal 1 — Backend API (port 4000, SQLite at data/debughunter.db)
+npm run server
+
+# Terminal 2 — Frontend
+npm run dev            # http://localhost:5173
+
+# Terminal 3 (optional) — vulnerable demo target on port 4001
+npm run demo           # auto-generates a one-time key if DH_API_KEY is unset
+```
+
+**One-click demo:** in the dashboard click **“Run Real Scan on Demo App”** —
+the backend mints a key, spawns `demo-vulnerable-app` with the SDK attached,
+waits for its handshake (~2s), then probes it with live HTTP requests.
+Watch the terminal/log panel, then open the generated report.
+
+> Port note: if 4000 is already taken on your machine, run
+> `SERVER_PORT=4100 npm run server` and start the frontend with
+> `VITE_API_URL=http://127.0.0.1:4100 npm run dev`.
+
+## Environment
+
+| Var | Default | Purpose |
+|---|---|---|
+| `SERVER_PORT` | `4000` | Backend API port |
+| `GEMINI_API_KEY` / `GOOGLE_API_KEY` | — | Enables Gemini AI patches; without it a deterministic local analyst labels its reports |
+| `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model |
+| `DH_DB_PATH` | `./data/debughunter.db` | SQLite database |
+| `VITE_API_URL` | `http://127.0.0.1:4000` | Frontend → backend URL |
+| `DH_API_KEY`, `DH_SERVER_URL`, `DEMO_PORT` | — | Demo app / SDK wiring (`npm run demo`) |
+
+## API
+
+| Endpoint | Description |
+|---|---|
+| `POST /api/keys/generate` `{projectName}` | Mint `dh_once_<24 hex>` key, status `READY` (+ SDK snippet) |
+| `GET /api/keys` | All keys with status, masked key, score/report link |
+| `POST /api/agent/handshake` (header `x-debughunter-key`) | SDK handshake: validates `READY`, locks to `SCANNING`, starts real scan → `202 {scanId}`. Invalid/burned key → `403` |
+| `GET /api/scans/:keyId/status` | Steps, live logs, final report once sealed |
+| `GET /api/reports/:id` | Report by report id or key id |
+| `POST /api/demo/run-scan` | One-click: mint key + spawn vulnerable demo app + scan |
+| `GET /health` | Backend/AI status |
+
+## Real scanner tests (live HTTP probes)
+
+1. **Brute-force** — 15 rapid POSTs to auth/login routes; no 429/403 → CRITICAL.
+2. **Broken access control** — unauthenticated GETs to admin/users/orders/… routes; 200 JSON → CRITICAL.
+3. **SQLi/NoSQLi leakage** — `?id=1'` / `?id[$ne]=null` payloads; 5xx or DB error signatures → HIGH.
+4. **Headers & CORS** — missing CSP/X-Frame-Options → MEDIUM; wildcard CORS w/ credentials → MEDIUM; missing HSTS → LOW.
+
+Findings (with exact payloads/status codes/snippets) go to Gemini for
+score + attack-vector + vulnerable/patched code. On save, the key is burned
+to `EXPIRED` (`usedAt` set) — reuse returns 403 forever.
+
+## Layout
+
+- `server/src/` — Express API, SQLite (`db.ts`), probe engine (`scanner.ts`), Gemini analyst (`ai.ts`)
+- `sdk/debughunter-agent.ts` — `@debughunter/agent` middleware (`debugHunterMiddleware`, `attachDebugHunter`), route extraction from `app._router.stack`
+- `demo-vulnerable-app/server.ts` — intentionally vulnerable target (no rate limit, no auth, leaky errors)
+- `src/` — React frontend wired to the real API (dashboard polling, report from `GET /api/scans/:keyId/status`)
+
+## Verify
+
+```bash
+npm run build && npm run typecheck:server
+curl localhost:4000/health
+curl -X POST localhost:4000/api/keys/generate -H 'content-type: application/json' -d '{"projectName":"my-api"}'
+curl -X POST localhost:4000/api/demo/run-scan -H 'content-type: application/json' -d '{"projectName":"demo"}'
+curl localhost:4000/api/scans/<keyId>/status   # poll until report != null
+```
