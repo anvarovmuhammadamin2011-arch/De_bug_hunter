@@ -65,6 +65,9 @@ if (!columns.some((c) => c.name === "user_id")) {
   // Pre-auth legacy keys keep user_id NULL (visible to any signed-in user as legacy data).
   db.exec("ALTER TABLE audit_keys ADD COLUMN user_id TEXT REFERENCES users(id)");
 }
+if (!columns.some((c) => c.name === "verify_of")) {
+  db.exec("ALTER TABLE audit_keys ADD COLUMN verify_of TEXT");
+}
 export function hashKey(secret: string): string {
   return createHash("sha256").update(secret).digest("hex");
 }
@@ -100,6 +103,7 @@ function rowToKey(r: Record<string, unknown>): AuditKeyRow {
     key: r.key as string,
     keyHint: (r.key_hint as string | null) ?? null,
     userId: (r.user_id as string | null) ?? null,
+    verifyOf: (r.verify_of as string | null) ?? null,
     projectName: r.project_name as string,
     status: r.status as KeyStatus,
     createdAt: r.created_at as string,
@@ -107,21 +111,39 @@ function rowToKey(r: Record<string, unknown>): AuditKeyRow {
   };
 }
 
-export function generateAuditKey(projectName: string, userId: string | null = null): { auditKey: AuditKeyRow; secret: string } {
+export function generateAuditKey(projectName: string, userId: string | null = null, verifyOf: string | null = null): { auditKey: AuditKeyRow; secret: string } {
   const secret = `dh_once_${randomBytes(12).toString("hex")}`; // 24 hex chars — returned ONCE, never stored
   const row: AuditKeyRow = {
     id: randomUUID(),
     key: hashKey(secret),
     keyHint: secret.slice(0, 14),
     userId,
+    verifyOf,
     projectName: projectName.trim() || "unnamed-project",
     status: "READY",
     createdAt: new Date().toISOString(),
     usedAt: null,
   };
-  db.prepare("INSERT INTO audit_keys (id, key, key_hint, user_id, project_name, status, created_at, used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-    .run(row.id, row.key, row.keyHint, row.userId, row.projectName, row.status, row.createdAt, null);
+  db.prepare("INSERT INTO audit_keys (id, key, key_hint, user_id, verify_of, project_name, status, created_at, used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    .run(row.id, row.key, row.keyHint, row.userId, row.verifyOf, row.projectName, row.status, row.createdAt, null);
   return { auditKey: row, secret };
+}
+
+export function getKeyByVerifyOf(originalKeyId: string): AuditKeyRow | null {
+  const r = db.prepare("SELECT * FROM audit_keys WHERE verify_of = ?").get(originalKeyId) as Record<string, unknown> | undefined;
+  return r ? rowToKey(r) : null;
+}
+
+/** Unconditional delete — only for cleaning up a failed verify attempt. */
+export function deleteKeyInternal(keyId: string): void {
+  ignoreForeignKeysDelete(keyId);
+}
+function ignoreForeignKeysDelete(keyId: string): void {
+  const tx = db.transaction(() => {
+    db.prepare("DELETE FROM audit_reports WHERE audit_key_id = ?").run(keyId);
+    db.prepare("DELETE FROM audit_keys WHERE id = ?").run(keyId);
+  });
+  tx();
 }
 
 /** Owner-scoped list: own keys + legacy pre-auth keys (user_id NULL). */
@@ -169,6 +191,13 @@ export function createUser(email: string, name: string | null, passwordHash: str
 export function getUserByEmail(email: string): UserRow | null {
   const r = db.prepare("SELECT * FROM users WHERE email = ?").get(email.toLowerCase()) as Record<string, unknown> | undefined;
   return r ? rowToUser(r) : null;
+}
+
+/** Service user used by the CI token (x-debughunter-token). Created on first use. */
+export function getOrCreateCiUser(): UserRow {
+  const existing = getUserByEmail("ci@debughunter.local");
+  if (existing) return existing;
+  return createUser("ci@debughunter.local", "DebugHunter CI", `scrypt:disabled:disabled`, true);
 }
 
 export function getUserById(id: string): UserRow | null {

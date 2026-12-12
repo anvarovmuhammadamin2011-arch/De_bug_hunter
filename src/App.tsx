@@ -3,7 +3,7 @@ import {
   ArrowRight, BookOpen, Bug, Check, ChevronDown, CircleCheck, Code, CreditCard, Download, EyeOff,
   FileText, Flame, FlaskConical, Gauge, History, KeyRound, LayoutDashboard, ListChecks, Lock,
   LoaderCircle, Menu, Play, Radar, RotateCcw, Shield, ShieldAlert, ShieldCheck, Sparkles,
-  Terminal, Trash2, TriangleAlert, X, Zap, LogOut,
+  Terminal, Trash2, TriangleAlert, X, Zap, LogOut, Globe, GitPullRequest,
 } from "lucide-react";
 import { CAPABILITY_TESTS, DOC_TABS, severityStyles } from "./data";
 import { CodeBlock, CopyBtn, DiffBlock, Logo, ScoreGauge, SectionHeading, StatusPill, Toast, copyText } from "./components";
@@ -467,6 +467,7 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
   const [scan, setScan] = useState<ScanStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [passiveUrl, setPassiveUrl] = useState("https://kun.uz");
+  const [externalUrl, setExternalUrl] = useState("https://juice-shop.herokuapp.com");
   const termRef = useRef<HTMLDivElement>(null);
 
   // Auth guard: dashboard is private — only your own keys/reports are visible.
@@ -562,6 +563,24 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
       await loadKeys();
     } catch (e) {
       toast(e instanceof Error ? e.message : "Passive audit failed to start");
+    } finally { setBusy(false); }
+  };
+
+  const runExternal = async () => {
+    if (backendOnline === false) { toast(`Backend offline — run: npm run server`); return; }
+    setBusy(true);
+    try {
+      const r = await api.externalScan(externalUrl.trim());
+      setGenerated({
+        id: r.keyId, key: r.key, status: r.status, projectName: `${new URL(r.targetUrl).hostname} (external DAST)`,
+        createdAt: new Date().toISOString(), integration: { install: "", code: "", note: "" },
+      });
+      setActiveKeyId(r.keyId);
+      setScan(null);
+      toast("External DAST scan started — crawling and probing the target");
+      await loadKeys();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "External scan failed to start");
     } finally { setBusy(false); }
   };
 
@@ -720,6 +739,17 @@ x-webhook-id: evt_… (idempotent)
                       </div>
                     </div>
 
+                    <div className="mt-4 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
+                      <div className="text-sm font-bold flex items-center gap-2"><Globe size={15} className="text-[#2563EB]" /> External DAST scan — deployed URL</div>
+                      <p className="mt-1 text-xs text-[#475569] leading-relaxed">Crawls the target, discovers endpoints/APIs and runs the full active probe set (brute-force, IDOR, SQLi/XSS, JWT, GraphQL, SSRF…). Run only on systems you own or intentional playgrounds (e.g. OWASP Juice Shop, Acunetix testphp, Zero Bank). Private/internal addresses are SSRF-blocked in production.</p>
+                      <div className="mt-3 flex flex-col sm:flex-row gap-2.5">
+                        <input value={externalUrl} onChange={(e) => setExternalUrl(e.target.value)} placeholder="https://juice-shop.herokuapp.com" className="flex-1 min-w-0 font-mono text-sm bg-white border border-[#E2E8F0] rounded-xl px-3.5 py-2.5 outline-none focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/15 transition" />
+                        <button onClick={() => void runExternal()} disabled={busy || backendOnline === false} className="inline-flex items-center justify-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-40 text-white text-sm font-semibold px-4 py-2.5 rounded-xl transition-colors shrink-0">
+                          <Play size={15} /> Run External DAST
+                        </button>
+                      </div>
+                    </div>
+
                     {generated ? (
                       <div className="mt-4 rounded-xl bg-[#0B1220] border border-[#1E293B] px-4 py-3.5 flex flex-wrap items-center gap-3">
                         <span className="font-mono text-sm sm:text-[15px] font-semibold text-white break-all flex-1 min-w-[200px]">{generated.key}</span>
@@ -836,6 +866,15 @@ function Report({ keyId, go, toast, user, onLogout }: { keyId: string; go: (p: s
   const [fixTab, setFixTab] = useState<"patch" | "vuln">("patch");
   const [fixed, setFixed] = useState<Set<string>>(new Set());
   const [showPassed, setShowPassed] = useState(false);
+  const [verifyKeyId, setVerifyKeyId] = useState<string | null>(null);
+  const [verifyScan, setVerifyScan] = useState<ScanStatus | null>(null);
+  const [showPr, setShowPr] = useState(false);
+  const [prRepo, setPrRepo] = useState("");
+  const [prToken, setPrToken] = useState("");
+  const [prFiles, setPrFiles] = useState<{ path: string; content: string }[]>([]);
+  const [prBusy, setPrBusy] = useState(false);
+  const [prResult, setPrResult] = useState<string | null>(null);
+  const [prError, setPrError] = useState<string | null>(null);
 
   useEffect(() => { if (!user) go("/login"); }, [user, go]);
 
@@ -872,11 +911,93 @@ function Report({ keyId, go, toast, user, onLogout }: { keyId: string; go: (p: s
   const selected = findings.find((f) => f.ref === selectedRef) ?? filtered[0] ?? findings[0];
   const toggleFixed = (ref: string) => setFixed((prev) => { const n = new Set(prev); if (n.has(ref)) n.delete(ref); else { n.add(ref); toast("Finding marked as fixed"); } return n; });
 
+  // Verify-fix polling
+  useEffect(() => {
+    if (!verifyKeyId) return;
+    let stopped = false;
+    let timer: number | undefined;
+    const tick = async () => {
+      try {
+        const s = await api.scanStatus(verifyKeyId);
+        if (stopped) return;
+        setVerifyScan(s);
+        if (!s.report && !s.error) timer = window.setTimeout(tick, 2000);
+      } catch {
+        if (!stopped) timer = window.setTimeout(tick, 3000);
+      }
+    };
+    void tick();
+    return () => { stopped = true; window.clearTimeout(timer); };
+  }, [verifyKeyId]);
+
+  const startVerify = async () => {
+    try {
+      const r = await api.verifyScan(keyId);
+      setVerifyKeyId(r.keyId);
+      setVerifyScan(null);
+      toast("Free verify re-scan started — re-probing only the original findings");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Verify could not start");
+    }
+  };
+
+  const openPrModal = () => {
+    setPrFiles(findings.map((v) => ({
+      path: `.debughunter-fixes/${v.ref}.md`,
+      content: `# ${v.title}\n\n- **Endpoint:** ${v.method} ${v.endpoint}\n- **Severity:** ${v.severity} (${v.cwe})\n\n## Attack vector\n${v.attackVector}\n\n## Vulnerable pattern\n\`\`\`\n${v.vulnerableCodeExample}\n\`\`\`\n\n## AI-recommended fix\n\`\`\`\n${v.patchedCode}\n\`\`\`\n`,
+    })));
+    setPrResult(null);
+    setPrError(null);
+    setShowPr(true);
+  };
+
+  const submitPr = async () => {
+    setPrBusy(true);
+    setPrError(null);
+    try {
+      const r = await api.createGitHubPR({ repo: prRepo.trim(), token: prToken.trim(), files: prFiles });
+      setPrResult(r.prUrl);
+      toast("Pull request created on GitHub");
+    } catch (e) {
+      setPrError(e instanceof Error ? e.message : "GitHub PR creation failed");
+    } finally { setPrBusy(false); }
+  };
+
+  const verifyReport = verifyScan?.report ?? null;
+  const verifyComparison = useMemo(() => {
+    if (!verifyReport) return null;
+    const keyOf = (v: { type?: string; method: string; endpoint: string }) => `${v.type ?? ""}|${v.method}|${v.endpoint}`;
+    const newKeys = new Set(verifyReport.vulnerabilities.map(keyOf));
+    const origKeys = new Set(findings.map(keyOf));
+    return {
+      fixed: findings.filter((v) => !newKeys.has(keyOf(v))),
+      still: findings.filter((v) => newKeys.has(keyOf(v))),
+      added: verifyReport.vulnerabilities.filter((v) => !origKeys.has(keyOf(v))),
+    };
+  }, [verifyReport, findings]);
+
   const header = (
     <div className="min-h-screen bg-[#F8FAFC]">
       <TopNav go={go} goAnchor={(id) => { go("/"); setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth" }), 80); }} toast={toast} user={user} onLogout={onLogout} />
       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
         <button onClick={() => go("/dashboard")} className="no-print text-sm font-semibold text-[#2563EB] hover:text-[#1D4ED8]">← Back to Dashboard</button>
+        {/* Executive print/PDF summary — screen-hidden, print-only */}
+        {report && scan && (
+        <div className="hidden print:block mt-4 border border-black p-6 text-black">
+          <div className="text-center border-b border-black pb-4">
+            <div className="text-xl font-bold">DebugHunter AI — Executive Security Report</div>
+            <div className="text-sm mt-1">{scan.projectName} · {formatDate(report.createdAt)} · Target: {report.targetUrl}</div>
+            <div className="text-lg font-bold mt-2">Security Score: {report.securityScore} / 100</div>
+            <div className="text-xs">Critical: {counts.CRITICAL} · High: {counts.HIGH} · Medium: {counts.MEDIUM} · Low: {counts.LOW} · Passed: {report.passedChecks.length} · AI: {report.aiProvider}</div>
+          </div>
+          {report.executiveSummary && <p className="text-sm mt-4">{report.executiveSummary}</p>}
+          <table className="w-full text-left text-[12px] mt-4 border-collapse">
+            <thead><tr><th className="border border-black px-2 py-1">Severity</th><th className="border border-black px-2 py-1">Finding</th><th className="border border-black px-2 py-1">Endpoint</th><th className="border border-black px-2 py-1">CWE</th></tr></thead>
+            <tbody>{findings.map((v) => (<tr key={v.ref}><td className="border border-black px-2 py-1">{v.severity}</td><td className="border border-black px-2 py-1">{v.title}</td><td className="border border-black px-2 py-1 font-mono">{v.method} {v.endpoint}</td><td className="border border-black px-2 py-1">{v.cwe}</td></tr>))}</tbody>
+          </table>
+          <p className="text-[11px] mt-4">Generated by DebugHunter AI (gemini/local analyst over live probe evidence). Verify fixes with the free Re-Scan / Verify Fix included with this audit.</p>
+        </div>
+        )}
         {headerBody()}
       </main>
     </div>
@@ -947,7 +1068,14 @@ function Report({ keyId, go, toast, user, onLogout }: { keyId: string; go: (p: s
           </div>
           <div className="flex lg:flex-col gap-2.5 shrink-0 no-print">
             <button onClick={() => { toast("Preparing PDF export…"); setTimeout(() => window.print(), 350); }} className="flex-1 lg:flex-none inline-flex items-center justify-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold px-5 py-3 rounded-xl transition-colors"><Download size={16} /> Export PDF</button>
+            <button disabled={!!verifyKeyId} onClick={() => void startVerify()} className="flex-1 lg:flex-none inline-flex items-center justify-center gap-2 bg-white border border-emerald-300 text-emerald-700 hover:bg-emerald-50 disabled:opacity-40 text-sm font-semibold px-5 py-3 rounded-xl transition-colors"><RotateCcw size={15} /> {verifyKeyId ? "Verify Running…" : "Re-Scan / Verify Fix"}</button>
+            <button onClick={openPrModal} className="flex-1 lg:flex-none inline-flex items-center justify-center gap-2 bg-[#0F172A] hover:bg-[#1E293B] text-white text-sm font-semibold px-5 py-3 rounded-xl transition-colors"><GitPullRequest size={15} /> Create Fix PR</button>
             <CopyBtn text={window.location.href} label="Copy Report Link" toast={toast} />
+            <div className="flex flex-col items-start gap-1.5 pt-1">
+              <span className="text-[10px] font-bold tracking-widest text-[#94A3B8]">TRUST BADGE (live score)</span>
+              <img src={`${api.base}/api/badge/${keyId}.svg`} alt="Verified Secure by DebugHunter AI badge" className="rounded-md border border-[#E2E8F0]" />
+              <CopyBtn text={`[![Verified Secure by DebugHunter AI](${api.base}/api/badge/${keyId}.svg)](${window.location.origin}/report/${keyId})`} label="Copy badge markdown" toast={toast} />
+            </div>
           </div>
         </div>
 
@@ -1017,6 +1145,75 @@ function Report({ keyId, go, toast, user, onLogout }: { keyId: string; go: (p: s
                 </ol>
               </section>
             )}
+          </div>
+        )}
+
+        {verifyKeyId && (
+          <section className="mt-5 rounded-2xl border border-emerald-200 bg-emerald-50/60 p-5 fade-up no-print">
+            <h3 className="font-bold flex items-center gap-2 text-emerald-700"><RotateCcw size={17} /> Verify Fix — targeted re-scan</h3>
+            {!verifyReport && !verifyScan?.error && <p className="mt-2 text-sm text-[#475569] flex items-center gap-2"><LoaderCircle size={15} className="animate-spin text-emerald-600" /> Re-probing only the originally failed checks…</p>}
+            {verifyScan?.error && <p className="mt-2 text-sm text-red-600">Verify scan could not run: {verifyScan.error} <span className="text-[#475569]">(target unreachable from the server — run your app with the verify key via the SDK instead).</span></p>}
+            {verifyComparison && (
+              <div className="mt-3 grid sm:grid-cols-3 gap-3 text-sm">
+                <div className="rounded-xl bg-white border border-emerald-200 p-3.5">
+                  <div className="font-bold text-emerald-700">✅ VERIFIED FIXED ({verifyComparison.fixed.length})</div>
+                  {verifyComparison.fixed.length === 0 && <p className="text-[#94A3B8] mt-1">None yet</p>}
+                  {verifyComparison.fixed.map((v) => <div key={v.ref} className="mt-1 font-mono text-xs text-[#334155]">{v.method} {v.endpoint}</div>)}
+                </div>
+                <div className="rounded-xl bg-white border border-red-200 p-3.5">
+                  <div className="font-bold text-red-600">❌ STILL PRESENT ({verifyComparison.still.length})</div>
+                  {verifyComparison.still.length === 0 && <p className="text-[#94A3B8] mt-1">None — all clear!</p>}
+                  {verifyComparison.still.map((v) => <div key={v.ref} className="mt-1 font-mono text-xs text-[#334155]">{v.method} {v.endpoint}</div>)}
+                </div>
+                <div className="rounded-xl bg-white border border-amber-200 p-3.5">
+                  <div className="font-bold text-amber-600">🆕 NEW ({verifyComparison.added.length})</div>
+                  {verifyComparison.added.length === 0 && <p className="text-[#94A3B8] mt-1">None</p>}
+                  {verifyComparison.added.map((v) => <div key={v.ref} className="mt-1 font-mono text-xs text-[#334155]">{v.method} {v.endpoint}</div>)}
+                </div>
+              </div>
+            )}
+            {verifyReport && <button onClick={() => go(`/report/${verifyKeyId}`)} className="mt-3 inline-flex items-center gap-1.5 text-sm font-semibold text-[#2563EB] hover:text-[#1D4ED8]">Open verify report <ArrowRight size={15} /></button>}
+          </section>
+        )}
+
+        {showPr && (
+          <div className="fixed inset-0 z-[70] bg-slate-900/50 grid place-items-center p-4 no-print" role="dialog" aria-label="Create GitHub fix PR">
+            <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto thin-scroll bg-white rounded-2xl border border-[#E2E8F0] p-6 fade-up">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-lg font-extrabold flex items-center gap-2"><GitPullRequest size={19} className="text-[#2563EB]" /> Create Fix PR on GitHub</h3>
+                  <p className="text-sm text-[#475569] mt-1">Backend creates a real branch + pull request containing the AI fix files below. Review before merging. Your token is used only for this request and is never stored.</p>
+                </div>
+                <button onClick={() => setShowPr(false)} className="p-1.5 text-[#94A3B8] hover:text-black" aria-label="Close"><X size={18} /></button>
+              </div>
+              <div className="mt-4 grid gap-3">
+                <label className="block">
+                  <span className="text-xs font-bold">REPOSITORY (owner/name)</span>
+                  <input value={prRepo} onChange={(e) => setPrRepo(e.target.value)} placeholder="yourname/your-app-repo" className="mt-1 w-full font-mono text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl px-3.5 py-2.5 outline-none focus:border-[#2563EB] focus:bg-white" />
+                </label>
+                <label className="block">
+                  <span className="text-xs font-bold">GITHUB TOKEN (fine-grained PAT: contents + pull-requests write)</span>
+                  <input type="password" value={prToken} onChange={(e) => setPrToken(e.target.value)} placeholder="github_pat_…" className="mt-1 w-full font-mono text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl px-3.5 py-2.5 outline-none focus:border-[#2563EB] focus:bg-white" />
+                </label>
+                <div className="space-y-3">
+                  <div className="text-xs font-bold">FILES TO INCLUDE IN PR</div>
+                  {prFiles.map((f, i) => (
+                    <div key={i} className="rounded-xl border border-[#E2E8F0] p-3">
+                      <input value={f.path} onChange={(e) => setPrFiles((prev) => prev.map((x, j) => (j === i ? { ...x, path: e.target.value } : x)))} className="w-full font-mono text-[12px] bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg px-2.5 py-1.5 outline-none focus:border-[#2563EB]" />
+                      <textarea value={f.content} onChange={(e) => setPrFiles((prev) => prev.map((x, j) => (j === i ? { ...x, content: e.target.value } : x)))} rows={5} className="mt-2 w-full font-mono text-[11px] bg-white border border-[#E2E8F0] rounded-lg px-2.5 py-2 outline-none focus:border-[#2563EB]" />
+                    </div>
+                  ))}
+                </div>
+                {prError && <div className="rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm px-3.5 py-2.5">{prError}</div>}
+                {prResult && <div className="rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm px-3.5 py-2.5">PR created: <a href={prResult} target="_blank" rel="noreferrer" className="font-semibold underline break-all">{prResult}</a></div>}
+                <div className="flex gap-2.5">
+                  <button onClick={() => setShowPr(false)} className="flex-1 bg-white border border-[#E2E8F0] font-semibold text-sm px-4 py-3 rounded-xl hover:border-slate-300">Cancel</button>
+                  <button disabled={prBusy || !prRepo.trim() || !prToken.trim()} onClick={() => void submitPr()} className="flex-1 inline-flex items-center justify-center gap-2 bg-[#0F172A] hover:bg-[#1E293B] disabled:opacity-40 text-white font-semibold text-sm px-4 py-3 rounded-xl">
+                    {prBusy ? <LoaderCircle size={15} className="animate-spin" /> : <GitPullRequest size={15} />} Create PR
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
         )}
 

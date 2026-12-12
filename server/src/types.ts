@@ -20,6 +20,7 @@ export interface AuditKeyRow {
   /** First 14 chars of the plaintext key, for masked display only. */
   keyHint: string | null;
   userId: string | null;
+  verifyOf?: string | null;
   projectName: string;
   status: KeyStatus;
   createdAt: string;
@@ -37,7 +38,7 @@ export interface Evidence {
 
 export interface RawFinding {
   ref: string;
-  type: "rate-limit" | "broken-access" | "sqli" | "headers" | "cors" | "hsts" | "discovery" | "xss" | "error-leak" | "jwt" | "cookie" | "fingerprint";
+  type: "rate-limit" | "broken-access" | "sqli" | "headers" | "cors" | "hsts" | "discovery" | "xss" | "error-leak" | "jwt" | "cookie" | "fingerprint" | "ssrf";
   title: string;
   severity: Severity;
   method: string;
@@ -48,6 +49,7 @@ export interface RawFinding {
 
 export interface Vulnerability {
   ref: string;
+  type: string;
   title: string;
   severity: Severity;
   endpoint: string;

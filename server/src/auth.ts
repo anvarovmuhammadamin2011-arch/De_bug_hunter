@@ -1,12 +1,15 @@
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
-import { getUserById, type UserRow } from "./db.js";
+import { getOrCreateCiUser, getUserById, type UserRow } from "./db.js";
 
 /**
  * Passwords: scrypt (node:crypto, no native deps).
  * Tokens: compact HS256 JWT-style bearer tokens signed with AUTH_SECRET.
  * Set AUTH_SECRET in production; the fallback is a dev-only constant.
  */
+// index.ts also loads .env, but imports evaluate first — load here so
+// AUTH_SECRET from .env is honoured when this module initializes.
+try { process.loadEnvFile(); } catch { /* .env optional */ }
 const AUTH_SECRET = process.env.AUTH_SECRET || "dev-only-change-me-in-production";
 if (!process.env.AUTH_SECRET) {
   console.warn("[auth] AUTH_SECRET is not set — using dev fallback secret. Set AUTH_SECRET in production!");
@@ -62,9 +65,17 @@ export interface AuthenticatedRequest extends Request {
 export function getBearerUserId(req: Request): string | null {
   const header = req.header("authorization") || "";
   const token = header.startsWith("Bearer ") ? header.slice(7) : "";
-  if (!token) return null;
-  const verified = verifyToken(token);
-  return verified?.sub ?? null;
+  if (token) {
+    const verified = verifyToken(token);
+    if (verified?.sub) return verified.sub;
+  }
+  // CI machine token: GitHub Actions and other pipelines present
+  // `x-debughunter-token: <DEBUGHUNTER_CI_TOKEN>` mapped to a service user.
+  const ciToken = process.env.DEBUGHUNTER_CI_TOKEN || "";
+  if (ciToken && req.header("x-debughunter-token") === ciToken) {
+    return getOrCreateCiUser().id;
+  }
+  return null;
 }
 
 /** Returns the DB user for a valid bearer token, else null. */

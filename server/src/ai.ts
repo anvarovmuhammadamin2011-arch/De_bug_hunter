@@ -29,12 +29,13 @@ const CWE: Record<RawFinding["type"], string> = {
   jwt: "CWE-347",
   cookie: "CWE-614",
   fingerprint: "CWE-200",
+  ssrf: "CWE-918",
 };
 
 function localVuln(f: RawFinding): Vulnerability {
   const ep = f.endpoint;
   const base: Vulnerability = {
-    ref: f.ref, title: f.title, severity: f.severity, endpoint: ep, method: f.method,
+    ref: f.ref, type: f.type, title: f.title, severity: f.severity, endpoint: ep, method: f.method,
     cwe: CWE[f.type], attackVector: "", evidence: f.evidence, businessImpact: "",
     vulnerableCodeExample: "", patchedCode: "",
   };
@@ -104,6 +105,12 @@ function localVuln(f: RawFinding): Vulnerability {
       base.businessImpact = "Session cookies readable from JavaScript (missing HttpOnly) can be stolen by any XSS; without Secure they may leak over plain HTTP. One script bug becomes full session hijack.";
       base.vulnerableCodeExample = `res.cookie('session', id); // no flags at all`;
       base.patchedCode = `res.cookie('session', id, {\n  httpOnly: true,   // JS cannot read it\n  secure: true,     // HTTPS only\n  sameSite: 'lax',\n  path: '/',\n});`;
+      break;
+    case "ssrf":
+      base.attackVector = `Server-side request probe evidence: ${f.evidence.payload ?? ep} → HTTP ${f.evidence.statusCodes.join(", ")}. ${f.evidence.detail ?? ""} Response: ${f.evidence.responseSnippet ?? ""}`;
+      base.businessImpact = "Server-Side Request Forgery / open-redirect flaws let attackers make the server fetch internal URLs (cloud metadata, internal services) or bounce victims to phishing sites from your trusted domain — a classic path to full infrastructure compromise.";
+      base.vulnerableCodeExample = `app.get('${ep}', async (req, res) => {\n  const target = req.query.url; // ← fully user-controlled\n  const data = await fetch(target).then(r => r.text());\n  return res.send(data); // server fetches ANY url, incl. 169.254.169.254\n});`;
+      base.patchedCode = `import { URL } from 'node:url';\n\nconst ALLOWED_HOSTS = new Set(['images.example-cdn.com']);\napp.get('${ep}', async (req, res) => {\n  let target: URL;\n  try { target = new URL(String(req.query.url ?? '')); } catch { return res.status(400).json({ error: 'Invalid url' }); }\n  if (!ALLOWED_HOSTS.has(target.hostname)) return res.status(400).json({ error: 'Host not allowed' });\n  // + resolve DNS and reject private/reserved IPs (SSRF guard), disable redirects to private hosts\n  const data = await fetch(target, { redirect: 'error' }).then(r => r.text());\n  return res.type('text').send(data);\n});`;
       break;
     case "fingerprint":
       base.attackVector = f.evidence.detail ?? `Response headers disclose the technology stack.`;
@@ -233,6 +240,7 @@ function finalizeGemini(parsed: GeminiOut, findings: RawFinding[], model: string
       if (!g) return l;
       return {
         ref: f.ref,
+        type: f.type,
         title: g.title || l.title,
         severity: (g.severity as Severity) || f.severity,
         endpoint: f.endpoint,

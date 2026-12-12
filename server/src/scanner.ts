@@ -47,6 +47,10 @@ function b64urlDecode(input: string): string {
   return Buffer.from(input.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
 }
 
+function b64urlTest(obj: unknown): string {
+  return Buffer.from(JSON.stringify(obj)).toString("base64url");
+}
+
 const DISCOVERY_PATHS: { path: string; severity: RawFinding["severity"]; title: string; sign: (body: string) => boolean }[] = [
   { path: "/.env", severity: "CRITICAL", title: "Exposed Environment File (.env)", sign: (b) => /(API_KEY|SECRET|PASSWORD|TOKEN)\s*=/.test(b) || /^\s*[A-Z][A-Z0-9_]+\s*=/m.test(b) },
   { path: "/.git/config", severity: "HIGH", title: "Exposed Git Configuration (.git/config)", sign: (b) => b.includes("[remote") || b.includes("[core]") },
@@ -65,7 +69,14 @@ function snippet(text: string, n = 300): string {
   return s.length > n ? s.slice(0, n) + "…" : s;
 }
 
-export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], progress: ScanProgress, opts: { allowPrivate?: boolean } = {}): Promise<ScanResult> {
+export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], progress: ScanProgress, opts: { allowPrivate?: boolean; onlyTypes?: string[] } = {}): Promise<ScanResult> {
+  const only = opts.onlyTypes?.length ? new Set(opts.onlyTypes) : null;
+  const wants = (t: string) => !only || only.has(t);
+  const withParams = (pathPart: string, params: Record<string, string>): string => {
+    const u = new URL(`${baseUrl.replace(/\/$/, "")}${pathPart.startsWith("/") ? pathPart : "/" + pathPart}`);
+    for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v);
+    return u.toString();
+  };
   // SSRF guard: refuse private/reserved targets unless explicitly allowed
   // (local dev, or the demo app this backend spawned itself).
   const checked = await assertPublicTarget(baseUrl, opts.allowPrivate === true);
@@ -103,7 +114,7 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
   progress.setStep("mapping");
   progress.log("info", `discovery probe: ${DISCOVERY_PATHS.length} sensitive well-known paths`);
   let discoveryHits = 0;
-  for (const d of DISCOVERY_PATHS) {
+  for (const d of wants("discovery") ? DISCOVERY_PATHS : []) {
     const res = await probe(`${base}${d.path}`, { method: "GET", headers: { accept: "*/*" } });
     checksRun++;
     if (!res || res.status !== 200) continue;
@@ -123,7 +134,7 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
     });
     progress.log("crit", `GET ${d.path} exposed — ${d.title} [${d.severity}]`);
   }
-  if (discoveryHits === 0) {
+  if (discoveryHits === 0 && wants("discovery")) {
     passedChecks.push(`No exposed config/spec/metrics paths in ${DISCOVERY_PATHS.length}-path discovery probe`);
     progress.log("ok", "discovery probe: no sensitive paths exposed");
   }
@@ -131,11 +142,11 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
   progress.setStep("auth_probe");
   const authRoutes = routes.filter((r) => AUTH_RE.test(r.path) && (r.method === "POST" || r.method === "GET" || r.method === "ALL"));
   const loginTargets = (authRoutes.length ? authRoutes : routes.filter((r) => AUTH_RE.test(r.path))).slice(0, 3);
-  if (loginTargets.length === 0) {
+  if (loginTargets.length === 0 && wants("rate-limit")) {
     progress.log("info", "no auth/login routes discovered — brute-force probe skipped");
     passedChecks.push("No login/auth routes exposed to brute-force probing");
   }
-  for (const route of loginTargets) {
+  for (const route of wants("rate-limit") ? loginTargets : []) {
     const path = fillParams(route.path);
     const url = `${base}${path}`;
     progress.log("info", `brute-force probe: 15 rapid POST ${path}`);
@@ -180,7 +191,7 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
 
   // ---------- Test 2: unauthenticated access control ----------
   progress.setStep("access_probe");
-  const sensitive = routes.filter((r) => SENSITIVE_RE.test(r.path)).slice(0, 8);
+  const sensitive = wants("broken-access") ? routes.filter((r) => SENSITIVE_RE.test(r.path)).slice(0, 8) : [];
   // include the path shapes even if SDK saw them under a different method
   for (const route of sensitive) {
     const path = fillParams(route.path);
@@ -229,21 +240,31 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
       progress.log("info", `GET ${path} → ${res.status} (no data leaked)`);
     }
   }
-  if (sensitive.length === 0) {
+  if (sensitive.length === 0 && wants("broken-access") && routes.some((r) => SENSITIVE_RE.test(r.path)) === false) {
     passedChecks.push("No sensitive admin/user/order routes discovered");
     progress.log("info", "no sensitive routes discovered — access-control probe skipped");
   }
 
   // ---------- Test 3: SQLi/NoSQLi error leakage ----------
   progress.setStep("injection_probe");
-  const paramRoutes = routes.filter((r) => /[:{]/.test(r.path) || r.method === "GET").slice(0, 8);
+  const paramRoutes = wants("sqli") ? routes.filter((r) => /[:{]/.test(r.path) || r.method === "GET").slice(0, 8) : [];
   for (const route of paramRoutes) {
     const cleanPath = fillParams(route.path, "1");
-    const attackPath = fillParams(route.path, "1'");
     const candidates: { url: string; payload: string }[] = [];
-    if (/:|{/.test(route.path)) candidates.push({ url: `${base}${attackPath}`, payload: `GET ${attackPath}` });
-    candidates.push({ url: `${base}${cleanPath}?id=1'`, payload: `GET ${cleanPath}?id=1'` });
-    candidates.push({ url: `${base}${cleanPath}?id%5B%24ne%5D=null`, payload: `GET ${cleanPath}?id[$ne]=null` });
+    if (/:|{/.test(route.path)) {
+      const attackPath = fillParams(route.path, "1'");
+      candidates.push({ url: `${base}${attackPath}`, payload: `GET ${attackPath}` });
+    }
+    // Try quote payloads on existing query params first, then common names
+    // (id/cat/q/search/test/…) — real apps rarely name every param "id".
+    const existingParams = [...new URL(`${base}${cleanPath.startsWith("/") ? cleanPath : "/" + cleanPath}`).searchParams.keys()];
+    const tryParams = [...new Set([...existingParams, "id", "cat", "q", "search", "test", "name", "query"])];
+    for (const p of tryParams) {
+      const u = withParams(cleanPath, { [p]: "1'" });
+      candidates.push({ url: u, payload: `GET ${new URL(u).pathname}?${p}=1'` });
+    }
+    const nosqlBase = existingParams[0] || "id";
+    candidates.push({ url: `${base}${cleanPath}${cleanPath.includes("?") ? "&" : "?"}${encodeURIComponent(nosqlBase + "[$ne]")}=null`, payload: `GET ${cleanPath}?${nosqlBase}[$ne]=null` });
 
     let hit: { payload: string; res: NonNullable<Awaited<ReturnType<typeof probe>>> } | null = null;
     for (const c of candidates) {
@@ -267,19 +288,61 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
       });
       progress.log("crit", `${hit.payload} → ${hit.res.status} with DB error leakage — HIGH`);
     } else {
-      passedChecks.push(`GET ${endpointSafe(cleanPath)} handles quote/NoSQL payloads without error leakage`);
+      // Boolean-based SQLi: TRUE/FALSE payload pairs should not change result size.
+      let boolHit: { param: string; trueLen: number; falseLen: number } | null = null;
+      {
+        const existingParams = [...new URL(`${base}${cleanPath.startsWith("/") ? cleanPath : "/" + cleanPath}`).searchParams.keys()];
+        const boolParams = [...new Set([...existingParams, "q", "search", "cat", "id", "test"])].slice(0, 4);
+        const measure = (r: ProbeResult): number => {
+          try {
+            const j = JSON.parse(r.text) as unknown;
+            if (Array.isArray(j)) return j.length;
+            if (j && typeof j === "object" && Array.isArray((j as { data?: unknown }).data)) return ((j as { data: unknown[] }).data).length;
+          } catch { /* fall through */ }
+          return r.text.length;
+        };
+        for (const p of boolParams) {
+          const tRes = await probe(withParams(cleanPath, { [p]: "' OR '1'='1" }), { method: "GET", headers: { accept: "application/json" } });
+          const fRes = await probe(withParams(cleanPath, { [p]: "' OR '1'='2" }), { method: "GET", headers: { accept: "application/json" } });
+          checksRun += 2;
+          if (!tRes || !fRes || tRes.status === 404 || fRes.status === 404) continue;
+          const tN = measure(tRes), fN = measure(fRes);
+          if (tRes.status !== fRes.status || Math.abs(tN - fN) > Math.max(10, fN * 0.25)) {
+            boolHit = { param: p, trueLen: tN, falseLen: fN };
+            break;
+          }
+        }
+      }
+      if (boolHit) {
+        addFinding({
+          ref: `sqli-${findings.length}`, type: "sqli", severity: "HIGH",
+          title: `Boolean-Based SQL Injection on ${cleanPath}`,
+          method: "GET", endpoint: cleanPath,
+          evidence: {
+            payload: `GET ${cleanPath}?${boolHit.param}=' OR '1'='1  vs  ' OR '1'='2`,
+            requests: 2, statusCodes: [200],
+            detail: `TRUE payload returned ${boolHit.trueLen} result(s)/bytes vs FALSE payload ${boolHit.falseLen} — the database evaluated the injected condition.`,
+          },
+          middlewares: route.middlewares,
+        });
+        progress.log("crit", `boolean SQLi confirmed on ${cleanPath} (?${boolHit.param}=) — HIGH`);
+      } else {
+        passedChecks.push(`GET ${endpointSafe(cleanPath)} handles quote/NoSQL/boolean payloads without injection signals`);
+      }
     }
   }
   function endpointSafe(p: string) { return p; }
 
   // ---------- Deep Test 3b: reflected XSS ----------
   const xssPayload = `<svg onload=alert(1337)>`;
-  const xssRoutes = routes.filter((r) => r.method === "GET").slice(0, 6);
+  const xssRoutes = wants("xss") ? routes.filter((r) => r.method === "GET").slice(0, 6) : [];
   for (const route of xssRoutes) {
     const cleanPath = fillParams(route.path, "1");
     let hit: { payload: string; res: ProbeResult } | null = null;
-    for (const param of ["q", "search", "query", "name"]) {
-      const url = `${base}${cleanPath}?${param}=${encodeURIComponent(xssPayload)}`;
+    const url0 = new URL(`${base}${cleanPath.startsWith("/") ? cleanPath : "/" + cleanPath}`);
+    const xssParams = [...new Set([...url0.searchParams.keys(), "q", "search", "query", "name", "test"])];
+    for (const param of xssParams) {
+      const url = withParams(cleanPath, { [param]: xssPayload });
       const res = await probe(url, { method: "GET", headers: { accept: "text/html,application/json" } });
       checksRun++;
       if (!res || res.status === 404) continue;
@@ -304,7 +367,7 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
   }
 
   // ---------- Deep Test 3c: verbose error / stack-trace leakage ----------
-  {
+  if (wants("error-leak")) {
     let verboseHit: { endpoint: string; payload: string; res: ProbeResult } | null = null;
     const paramRoutesForErrors = routes.filter((r) => /[:{]/.test(r.path)).slice(0, 4);
     for (const route of paramRoutesForErrors) {
@@ -341,7 +404,7 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
 
   // ---------- Deep Test 3d: JWT weaknesses (corpus + token endpoints) ----------
   progress.setStep("headers_probe");
-  {
+  if (wants("jwt")) {
     // fetch likely token endpoints directly so the corpus contains real tokens
     for (const route of routes.filter((r) => /token|jwt/i.test(r.path) && r.method === "GET").slice(0, 3)) {
       const path = fillParams(route.path);
@@ -352,7 +415,10 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
     const tokens = new Set<string>();
     for (const e of corpus) for (const m of e.body.matchAll(JWT_RE)) tokens.add(m[0]);
     let jwtFindings = 0;
+    let crackedSecret: string | null = null;
+    let firstToken: string | null = null;
     for (const token of [...tokens].slice(0, 4)) {
+      if (!firstToken) firstToken = token;
       const [h64, p64, s64] = token.split(".");
       let header: Record<string, unknown> = {}, payload: Record<string, unknown> = {};
       try { header = JSON.parse(b64urlDecode(h64)); payload = JSON.parse(b64urlDecode(p64)); } catch { continue; }
@@ -376,6 +442,7 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
         }
       }
       if (cracked !== null) {
+        crackedSecret = cracked;
         addFinding({
           ref: `jwt-${findings.length}`, type: "jwt", severity: "HIGH",
           title: "Weak JWT Signing Secret (Recoverable)",
@@ -391,13 +458,49 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
         jwtFindings++;
       }
     }
+    // Active forgery: alg=none (and cracked-secret) tokens against sensitive routes.
+    if (firstToken) {
+      const [h64, p64] = firstToken.split(".");
+      let payloadObj: Record<string, unknown> = {};
+      try { payloadObj = JSON.parse(b64urlDecode(p64)); } catch { /* ignore */ }
+      const forgedPayload = { ...payloadObj, role: "admin" };
+      const forgedNone = `${b64urlTest({ alg: "none", typ: "JWT" })}.${b64urlTest(forgedPayload)}.`;
+      const forgeCandidates: { label: string; token: string }[] = [{ label: "alg=none", token: forgedNone }];
+      if (crackedSecret) {
+        const hsHeader = b64urlTest({ alg: "HS256", typ: "JWT" });
+        const hsPayload = b64urlTest(forgedPayload);
+        const sig = createHmac("sha256", crackedSecret).update(`${hsHeader}.${hsPayload}`).digest("base64url");
+        forgeCandidates.push({ label: "weak-secret-forged", token: `${hsHeader}.${hsPayload}.${sig}` });
+      }
+      const forgeTargets = routes.filter((r) => SENSITIVE_RE.test(r.path) && r.method === "GET").slice(0, 2);
+      for (const cand of forgeCandidates) {
+        for (const route of forgeTargets) {
+          const path = fillParams(route.path);
+          const res = await probe(`${base}${path}`, { method: "GET", headers: { accept: "application/json", authorization: `Bearer ${cand.token}` } });
+          checksRun++;
+          const t = res?.text.trim() ?? "";
+          if (res && res.status === 200 && (t.startsWith("{") || t.startsWith("["))) {
+            addFinding({
+              ref: `jwt-${findings.length}`, type: "jwt", severity: "CRITICAL",
+              title: `Forged JWT Accepted (${cand.label === "alg=none" ? "alg=none" : "Weak Secret"}) on ${path}`,
+              method: "GET", endpoint: path,
+              evidence: { payload: `GET ${path} with forged ${cand.label} Bearer token (role=admin)`, requests: 1, statusCodes: [res.status], responseSnippet: snippet(res.text), detail: "Server accepted a self-minted admin token without a valid signature from a trusted secret." },
+              middlewares: route.middlewares,
+            });
+            jwtFindings++;
+            progress.log("crit", `forged JWT (${cand.label}) accepted on ${path} — CRITICAL`);
+            break;
+          }
+        }
+      }
+    }
     if (jwtFindings === 0) {
       passedChecks.push(tokens.size ? `${tokens.size} observed JWT(s) use strong secrets and carry exp` : "No JWTs observed in responses to audit");
     }
   }
 
   // ---------- Deep Test 3e: cookie hardening (corpus + session routes) ----------
-  {
+  if (wants("cookie")) {
     for (const route of routes.filter((r) => /session|cookie/i.test(r.path) && r.method === "GET").slice(0, 2)) {
       const res = await probe(`${base}${fillParams(route.path)}`, { method: "GET" });
       checksRun++;
@@ -433,7 +536,7 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
   }
 
   // ---------- Deep Test 3f: technology fingerprint disclosure ----------
-  {
+  if (wants("fingerprint")) {
     const poweredBy = rootRes.headers.get("x-powered-by");
     checksRun++;
     if (poweredBy) {
@@ -447,6 +550,78 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
     }
   }
 
+  // ---------- Deep Test 3g: GraphQL introspection ----------
+  if (wants("discovery")) {
+    const gqlTargets = [...new Set([...routes.filter((r) => /graphql/i.test(r.path)).map((r) => fillParams(r.path)), "/graphql", "/api/graphql"])].slice(0, 3);
+    let gqlHit = false;
+    for (const path of gqlTargets) {
+      const res = await probe(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ query: "{__schema{types{name}}}" }) });
+      checksRun++;
+      if (res && res.status === 200 && res.text.includes("__schema") && res.text.includes("types")) {
+        gqlHit = true;
+        addFinding({
+          ref: `gql-${findings.length}`, type: "discovery", severity: "HIGH",
+          title: `GraphQL Introspection Enabled on ${path}`,
+          method: "POST", endpoint: path,
+          evidence: { payload: `POST ${path} {"query":"{__schema{types{name}}}"}`, requests: 1, statusCodes: [res.status], responseSnippet: snippet(res.text), detail: "Introspection query returned the full schema — attackers can enumerate every type, field and resolver, including hidden admin mutations." },
+          middlewares: [],
+        });
+        progress.log("crit", `GraphQL introspection enabled on ${path} — HIGH`);
+        break;
+      }
+    }
+    if (!gqlHit) passedChecks.push("GraphQL introspection not enabled on probed endpoints");
+  }
+
+  // ---------- Deep Test 3h: SSRF signals + open redirect ----------
+  if (wants("ssrf")) {
+    const ssrfRoutes = routes.filter((r) => r.method === "GET").slice(0, 5);
+    let ssrfHits = 0;
+    for (const route of ssrfRoutes) {
+      const cleanPath = fillParams(route.path, "1");
+      // Open redirect: user-controlled redirect parameter to an external host
+      for (const param of ["url", "redirect", "next", "returnUrl", "continue"]) {
+        const u = withParams(cleanPath, { [param]: "https://example.com/" });
+        const res = await probe(u, { method: "GET", headers: { accept: "text/html" } });
+        checksRun++;
+        const loc = res?.headers.get("location") ?? "";
+        if (res && (res.status === 301 || res.status === 302 || res.status === 303 || res.status === 307 || res.status === 308) && loc.startsWith("https://example.com")) {
+          ssrfHits++;
+          addFinding({
+            ref: `ssrf-${findings.length}`, type: "ssrf", severity: "MEDIUM",
+            title: `Open Redirect via ?${param}= on ${cleanPath}`,
+            method: "GET", endpoint: cleanPath,
+            evidence: { payload: `GET ${cleanPath}?${param}=https://example.com/`, requests: 1, statusCodes: [res.status], responseSnippet: `Location: ${loc}`, detail: "Server redirects to an attacker-controlled external URL from a user-supplied parameter — phishing from a trusted domain." },
+            middlewares: route.middlewares,
+          });
+          progress.log("warn", `open redirect on ${cleanPath} (?${param}=) — MEDIUM`);
+          break;
+        }
+        if (res && res.status === 404) break;
+      }
+      // In-band SSRF signal: ask the server to fetch cloud metadata
+      for (const param of ["url", "feed", "imageUrl", "fetch"]) {
+        const u = withParams(cleanPath, { [param]: "http://169.254.169.254/latest/meta-data/" });
+        const res = await probe(u, { method: "GET", headers: { accept: "application/json,text/html" } });
+        checksRun++;
+        if (res && /ami-id|instance-id|iam\/security-credentials|latest\/meta-data/i.test(res.text)) {
+          ssrfHits++;
+          addFinding({
+            ref: `ssrf-${findings.length}`, type: "ssrf", severity: "CRITICAL",
+            title: `Server-Side Request Forgery (SSRF) on ${cleanPath}`,
+            method: "GET", endpoint: cleanPath,
+            evidence: { payload: `GET ${cleanPath}?${param}=http://169.254.169.254/latest/meta-data/`, requests: 1, statusCodes: [res.status], responseSnippet: snippet(res.text), detail: "Server fetched the cloud metadata address and returned its content — full SSRF confirmed." },
+            middlewares: route.middlewares,
+          });
+          progress.log("crit", `SSRF confirmed on ${cleanPath} — CRITICAL`);
+          break;
+        }
+        if (res && res.status === 404) break;
+      }
+    }
+    if (!ssrfHits) passedChecks.push("No open-redirect or in-band SSRF signals on probed parameters");
+  }
+
   // ---------- Test 4: headers & CORS ----------
   progress.setStep("headers_probe");
   const siteRes = rootRes;
@@ -455,7 +630,7 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
   const missing: string[] = [];
   if (!h.get("content-security-policy")) missing.push("Content-Security-Policy");
   if (!h.get("x-frame-options")) missing.push("X-Frame-Options");
-  if (missing.length > 0) {
+  if (missing.length > 0 && wants("headers")) {
     addFinding({
       ref: `hdr-${findings.length}`, type: "headers", severity: "MEDIUM",
       title: `Missing Security Headers (${missing.join(", ")})`,
@@ -468,10 +643,10 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
       middlewares: [],
     });
     progress.log("warn", `missing security headers: ${missing.join(", ")}`);
-  } else {
+  } else if (wants("headers")) {
     passedChecks.push("Content-Security-Policy and X-Frame-Options present");
   }
-  if (!h.get("strict-transport-security")) {
+  if (!h.get("strict-transport-security") && wants("hsts")) {
     addFinding({
       ref: `hsts-${findings.length}`, type: "hsts", severity: "LOW",
       title: "Missing Strict-Transport-Security (HSTS)",
@@ -483,7 +658,8 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
     passedChecks.push("Strict-Transport-Security present");
   }
 
-  const corsRes = await probe(`${base}/`, { method: "GET", headers: { origin: "https://evil-probe.example" } });
+  const corsRes = wants("cors") ? await probe(`${base}/`, { method: "GET", headers: { origin: "https://evil-probe.example" } }) : null;
+  if (wants("cors")) checksRun++;
   const acao = corsRes?.headers.get("access-control-allow-origin") ?? null;
   const acac = corsRes?.headers.get("access-control-allow-credentials") ?? null;
   if (acao && acao !== "null" && (acao === "*" || acao === "https://evil-probe.example")) {
@@ -511,7 +687,7 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
         middlewares: [],
       });
     }
-  } else {
+  } else if (wants("cors")) {
     passedChecks.push("CORS does not wildcard/reflect arbitrary origins with credentials");
   }
 

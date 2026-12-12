@@ -43,6 +43,7 @@ export interface Evidence {
 
 export interface Vulnerability {
   ref: string;
+  type?: string;
   title: string;
   severity: Severity;
   endpoint: string;
@@ -130,6 +131,22 @@ export const api = {
     return r.keys;
   },
   scanStatus: (keyId: string) => req<ScanStatus>(`/api/scans/${encodeURIComponent(keyId)}/status`),
+  externalScan: (targetUrl: string) =>
+    req<{ keyId: string; key: string; keyMasked: string; status: KeyStatus; targetUrl: string }>("/api/scans/external", {
+      method: "POST", body: JSON.stringify({ targetUrl }),
+    }),
+  verifyScan: (keyId: string) =>
+    req<{ keyId: string; key: string; verifyOf: string; onlyTypes: string[]; targetUrl: string; status: KeyStatus }>(`/api/scans/${encodeURIComponent(keyId)}/verify`, { method: "POST", body: "{}" }),
+  createGitHubPR: (args: { repo: string; token: string; files: { path: string; content: string }[]; title?: string }) =>
+    fetch(`${API_BASE}/api/github/pr`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${getToken() ?? ""}`, "x-github-token": args.token },
+      body: JSON.stringify({ repo: args.repo, files: args.files, title: args.title }),
+    }).then(async (r) => {
+      const b = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!r.ok) throw new Error(String(b.error ?? `GitHub PR failed (${r.status})`));
+      return b as { prUrl: string; branch: string; number: number };
+    }),
   passiveScan: (targetUrl: string) =>
     req<{ keyId: string; key: string; keyMasked: string; status: KeyStatus; targetUrl: string }>("/api/scans/passive", {
       method: "POST", body: JSON.stringify({ targetUrl }),

@@ -1,0 +1,88 @@
+# DebugHunter AI — GitHub Actions security gate template.
+#
+# Copy this file to YOUR app repo as: .github/workflows/debughunter.yml
+#
+# Required repository secrets (Settings -> Secrets and variables -> Actions):
+#   DEBUGHUNTER_URL        e.g. https://de-bug-hunter.onrender.com
+#   DEBUGHUNTER_CI_TOKEN   machine token from your DebugHunter backend env DEBUGHUNTER_CI_TOKEN
+#
+# Tunables (edit below): APP_PORT, APP_HEALTH_PATH, and the app start command.
+name: DebugHunter Security Audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  APP_PORT: "3000"
+  APP_HEALTH_PATH: "/health"
+  DEBUGHUNTER_URL: ${{ secrets.DEBUGHUNTER_URL }}
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Mint one-time audit key
+        id: key
+        run: |
+          RESP=$(curl -sS -X POST "$DEBUGHUNTER_URL/api/keys/generate" \
+            -H "content-type: application/json" \
+            -H "x-debughunter-token: ${{ secrets.DEBUGHUNTER_CI_TOKEN }}" \
+            -d '{"projectName":"ci-${{ github.repository }}"}')
+          echo "resp: $RESP" | sed -E 's/"key": *"[^"]+"/"key": "***"/'
+          echo "key_id=$(echo "$RESP" | jq -r .id)" >> "$GITHUB_OUTPUT"
+          echo "api_key=$(echo "$RESP" | jq -r .key)" >> "$GITHUB_OUTPUT"
+
+      - name: Install app dependencies
+        run: npm ci --ignore-scripts || npm install
+
+      - name: Install DebugHunter SDK
+        run: npm install @debughunter/agent
+
+      - name: Start app with SDK attached
+        env:
+          DH_API_KEY: ${{ steps.key.outputs.api_key }}
+          PORT: ${{ env.APP_PORT }}
+        run: |
+          # Adjust to your app: most Node apps start with `npm start`.
+          # The SDK handshakes ~2s after boot and triggers the audit.
+          DH_API_KEY=$DH_API_KEY npm start &
+          for i in $(seq 1 30); do
+            if curl -sf "http://127.0.0.1:$APP_PORT$APP_HEALTH_PATH" >/dev/null; then
+              echo "app healthy"; break
+            fi
+            sleep 2
+          done
+          curl -sf "http://127.0.0.1:$APP_PORT$APP_HEALTH_PATH" || { echo "app did not start"; exit 1; }
+
+      - name: Wait for scan and enforce gate
+        run: |
+          KEY_ID="${{ steps.key.outputs.key_id }}"
+          for i in $(seq 1 60); do
+            RESP=$(curl -sS "$DEBUGHUNTER_URL/api/scans/$KEY_ID/status" \
+              -H "x-debughunter-token: ${{ secrets.DEBUGHUNTER_CI_TOKEN }}")
+            REPORT=$(echo "$RESP" | jq -c '.report // empty')
+            if [ -n "$REPORT" ]; then
+              SCORE=$(echo "$REPORT" | jq -r .securityScore)
+              CRITICAL=$(echo "$REPORT" | jq '[.vulnerabilities[] | select(.severity=="CRITICAL")] | length')
+              echo "score=$SCORE critical=$CRITICAL"
+              echo "$REPORT" | jq -r '.vulnerabilities[] | "[\(.severity)] \(.method) \(.endpoint) — \(.title)"'
+              if [ "$CRITICAL" -gt 0 ]; then
+                echo "::error::DebugHunter gate: $CRITICAL CRITICAL finding(s) — deploy blocked"
+                exit 1
+              fi
+              echo "DebugHunter gate passed (score $SCORE/100)"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Scan timed out waiting for report"
+          exit 1

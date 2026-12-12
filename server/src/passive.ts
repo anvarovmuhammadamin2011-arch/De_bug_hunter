@@ -66,6 +66,7 @@ export async function passiveHeaderAudit(targetUrl: string, allowPrivate = false
   if (missingCore.length > 0) {
     vulnerabilities.push({
       ref: "passive-headers",
+      type: "headers",
       title: `Missing Security Headers (${missingCore.join(", ")})`,
       severity: "MEDIUM",
       endpoint: "/",
@@ -86,6 +87,7 @@ export async function passiveHeaderAudit(targetUrl: string, allowPrivate = false
   if (!get("strict-transport-security") && targetUrl.startsWith("https:")) {
     vulnerabilities.push({
       ref: "passive-hsts",
+      type: "hsts",
       title: "Missing Strict-Transport-Security (HSTS)",
       severity: "LOW",
       endpoint: "/",
@@ -114,6 +116,7 @@ export async function passiveHeaderAudit(targetUrl: string, allowPrivate = false
   if (insecureCookies.length > 0) {
     vulnerabilities.push({
       ref: "passive-cookies",
+      type: "cookie",
       title: `Cookie(s) Missing Hardening Flags: ${insecureCookies.map((c) => c.split(" ")[0]).join(", ")}`,
       severity: "LOW",
       endpoint: "/",

@@ -7,16 +7,18 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { analyzeWithAI } from "./ai.js";
 import {
-  claimPaymentEvent, createUser, deleteKeyForUser, generateAuditKey, getKeyById, getKeyBySecret,
+  claimPaymentEvent, createUser, deleteKeyForUser, deleteKeyInternal, generateAuditKey, getKeyById, getKeyBySecret, getKeyByVerifyOf,
   getReportByKeyId, getUserByEmail, listKeysForUser,
   maskHint, maskKey, newId, saveReport, setKeyStatus,
 } from "./db.js";
+import { crawlTarget } from "./crawler.js";
+import { assertPublicTarget } from "./ssrf.js";
 import { getBearerUserId, hashPassword, requireAuth, signToken, verifyPassword, type AuthenticatedRequest } from "./auth.js";
 import { passiveHeaderAudit } from "./passive.js";
 import { runScanner } from "./scanner.js";
 import { envAllowsPrivateTargets } from "./ssrf.js";
 import type {
-  HandshakeBody, KeyStatus, ScanLog, ScanReportData, ScanState, ScanStep,
+  DiscoveredRoute, HandshakeBody, KeyStatus, RawFinding, ScanLog, ScanReportData, ScanState, ScanStep,
 } from "./types.js";
 
 // Load .env (GEMINI_API_KEY, SERVER_PORT, …) when present. No-op if missing.
@@ -350,10 +352,216 @@ app.post("/api/agent/local-results", (req, res) => {
   return res.status(202).json({ scanId: row.id, keyId: row.id, status: "SCANNING" as KeyStatus });
 });
 
+async function finalizeAiReport(keyId: string, scan: ScanState, opts: {
+  targetUrl: string; routes: DiscoveredRoute[]; findings: RawFinding[];
+  passedChecks: string[]; checksRun: number; providerSuffix?: string;
+}): Promise<void> {
+  const log = logOf(scan);
+  setStep(scan, "ai_synthesis");
+  log("info", `probe phase done: ${opts.findings.length} raw finding(s), ${opts.checksRun} checks run — handing off to AI analyst`);
+  const ai = await analyzeWithAI(opts.findings);
+  log(ai.aiProvider.startsWith("gemini") ? "ok" : "warn", `AI analyst finished (${ai.aiProvider}) · score ${ai.securityScore}/100`);
+  const report: ScanReportData = {
+    id: newId(), auditKeyId: keyId, targetUrl: opts.targetUrl,
+    securityScore: ai.securityScore, discoveredEndpoints: opts.routes,
+    vulnerabilities: ai.vulnerabilities, executiveSummary: ai.executiveSummary,
+    attackChain: ai.attackChain, remediationOrder: ai.remediationOrder,
+    passedChecks: opts.passedChecks, checksRun: opts.checksRun,
+    aiProvider: opts.providerSuffix ? `${ai.aiProvider} · ${opts.providerSuffix}` : ai.aiProvider,
+    createdAt: new Date().toISOString(),
+  };
+  saveReport(report);
+  setKeyStatus(keyId, "EXPIRED", new Date().toISOString());
+  scan.status = "EXPIRED";
+  scan.report = report;
+  completeStep(scan, "ai_synthesis", `${ai.vulnerabilities.length} finding(s) with patches`);
+  setStep(scan, "completed");
+  completeStep(scan, "completed", `score ${ai.securityScore}/100 · key burned`);
+  log("crit", "report sealed · one-time key permanently EXPIRED (burned)");
+  killDemoChild(keyId);
+}
+
+async function runExternalScan(keyId: string, targetUrl: string, opts: { routes?: DiscoveredRoute[]; onlyTypes?: string[]; verifyOf?: string; providerSuffix?: string }): Promise<void> {
+  const scan = scans.get(keyId);
+  if (!scan) return;
+  const log = logOf(scan);
+  const progress = { setStep: (id: string, detail?: string) => setStep(scan, id, detail), log };
+  try {
+    setStep(scan, "handshake");
+    log("ok", `external DAST scan started for ${targetUrl}${opts.onlyTypes ? ` (verify mode: re-testing ${opts.onlyTypes.join(", ")})` : ""}`);
+    completeStep(scan, "handshake", "external scan (no SDK attached)");
+    setStep(scan, "mapping");
+    let routes = opts.routes;
+    if (!routes) {
+      const crawled = await crawlTarget(targetUrl);
+      routes = crawled.routes;
+      log("info", `crawl discovered ${routes.length} endpoints: ${routes.slice(0, 6).map((r) => `${r.method} ${r.path}`).join(", ")}${routes.length > 6 ? " …" : ""}`);
+    } else {
+      log("info", `verify mode: re-probing ${routes.length} previously discovered endpoints`);
+    }
+    completeStep(scan, "mapping", `${routes.length} endpoints`);
+    const result = await runScanner(targetUrl, routes, progress, { allowPrivate: envAllowsPrivateTargets(), onlyTypes: opts.onlyTypes });
+    completeStep(scan, "auth_probe"); completeStep(scan, "access_probe"); completeStep(scan, "injection_probe");
+    await finalizeAiReport(keyId, scan, {
+      targetUrl, routes, findings: result.findings,
+      passedChecks: result.passedChecks, checksRun: result.checksRun,
+      providerSuffix: opts.providerSuffix,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    scan.error = msg;
+    scan.status = "READY";
+    for (const s of scan.steps) if (s.status === "running") s.status = "error";
+    log("crit", `external scan failed: ${msg}`);
+    if (opts.verifyOf) {
+      // Target unreachable etc. — refund the one free verify by removing the key row.
+      deleteKeyInternal(keyId);
+      log("warn", "verify key removed (free verify not consumed — target was not scannable)");
+    } else {
+      setKeyStatus(keyId, "READY");
+    }
+    killDemoChild(keyId);
+  }
+}
+
+/**
+ * External DAST scan: probe a public URL directly (no SDK). For your own
+ * deployed/staging apps and intentional playgrounds — never third parties
+ * without permission. The caller confirms ownership via the ToS-checked
+ * account; SSRF guard blocks private targets in production mode.
+ */
+app.post("/api/scans/external", requireAuth, rateLimit(10), async (req: AuthenticatedRequest, res) => {
+  const targetUrl = typeof req.body?.targetUrl === "string" ? req.body.targetUrl.trim() : "";
+  let parsed: URL;
+  try { parsed = new URL(targetUrl); } catch { return res.status(400).json({ error: "Invalid targetUrl" }); }
+  if (!["http:", "https:"].includes(parsed.protocol)) return res.status(400).json({ error: "Only http/https URLs are supported" });
+  try {
+    await assertPublicTarget(parsed.toString(), envAllowsPrivateTargets());
+  } catch (e) {
+    return res.status(403).json({ error: e instanceof Error ? e.message : "Target blocked by SSRF guard" });
+  }
+  const projectName = typeof req.body?.projectName === "string" && req.body.projectName.trim()
+    ? req.body.projectName : `${parsed.hostname} (external DAST)`;
+  const { auditKey: row, secret } = generateAuditKey(projectName, req.userId ?? null);
+  setKeyStatus(row.id, "SCANNING");
+  scans.set(row.id, { keyId: row.id, status: "SCANNING", steps: freshSteps(), logs: [], report: null });
+  void runExternalScan(row.id, parsed.toString(), {});
+  return res.status(202).json({ keyId: row.id, key: secret, keyMasked: maskKey(secret), status: "SCANNING" as KeyStatus, targetUrl: parsed.toString() });
+});
+
+/**
+ * Verify Fix: one free targeted re-scan per original audit. Re-probes only
+ * the test types that originally failed and reports what is now FIXED vs
+ * STILL PRESENT (frontend compares the two reports).
+ */
+app.post("/api/scans/:keyId/verify", requireAuth, rateLimit(10), (req: AuthenticatedRequest, res) => {
+  const originalId = String(req.params.keyId);
+  const original = getKeyById(originalId);
+  if (!original) return res.status(404).json({ error: "Original key not found" });
+  if (original.userId && original.userId !== req.userId) return res.status(403).json({ error: "Forbidden: this scan belongs to another user" });
+  const report = getReportByKeyId(originalId);
+  if (!report) return res.status(400).json({ error: "Original scan has no completed report to verify against" });
+  if (getKeyByVerifyOf(originalId)) return res.status(409).json({ error: "The free verify re-scan for this audit was already used" });
+  const onlyTypes = [...new Set(report.vulnerabilities.map((v) => (v as { type?: string }).type).filter(Boolean) as string[])];
+  const { auditKey: row, secret } = generateAuditKey(`${original.projectName} (verify fix)`, req.userId ?? null, originalId);
+  setKeyStatus(row.id, "SCANNING");
+  scans.set(row.id, { keyId: row.id, status: "SCANNING", steps: freshSteps(), logs: [], report: null });
+  void runExternalScan(row.id, report.targetUrl, { routes: report.discoveredEndpoints, onlyTypes, verifyOf: originalId, providerSuffix: "verify-fix re-scan" });
+  return res.status(202).json({ keyId: row.id, key: secret, verifyOf: originalId, onlyTypes, targetUrl: report.targetUrl, status: "SCANNING" as KeyStatus });
+});
+
+/** Dynamic trust badge — public SVG, safe to embed anywhere. */
+app.get("/api/badge/:keyId.svg", (req, res) => {
+  const keyId = String(req.params.keyId);
+  const key = getKeyById(keyId);
+  const report = key ? getReportByKeyId(keyId) : null;
+  let right = "NOT SCANNED", color = "#64748B";
+  if (report) {
+    if (report.securityScore >= 80) { right = `VERIFIED SECURE ${report.securityScore}/100`; color = "#10B981"; }
+    else if (report.securityScore >= 60) { right = `NEEDS ATTENTION ${report.securityScore}/100`; color = "#F59E0B"; }
+    else { right = `CRITICAL ISSUES ${report.securityScore}/100`; color = "#EF4444"; }
+  }
+  const leftW = 118, rightW = 188;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${leftW + rightW}" height="28" role="img" aria-label="DebugHunter ${right}"><rect width="${leftW}" height="28" fill="#0F172A"/><rect x="${leftW}" width="${rightW}" height="28" fill="${color}"/><text x="${leftW / 2}" y="18" font-family="Verdana,sans-serif" font-size="11" font-weight="bold" fill="#FFFFFF" text-anchor="middle">DEBUGHUNTER</text><text x="${leftW + rightW / 2}" y="18" font-family="Verdana,sans-serif" font-size="11" font-weight="bold" fill="#FFFFFF" text-anchor="middle">${right}</text></svg>`;
+  res.setHeader("Content-Type", "image/svg+xml");
+  res.setHeader("Cache-Control", "public, max-age=300");
+  return res.send(svg);
+});
+
+/**
+ * Create a real GitHub PR containing AI fix proposals.
+ * The caller supplies a fine-grained PAT per-request (x-github-token header);
+ * the token is used for this request only and never stored.
+ * Body: { repo: "owner/name", baseBranch?, title?, files: [{path, content}] }
+ */
+app.post("/api/github/pr", requireAuth, rateLimit(10), async (req: AuthenticatedRequest, res) => {
+  const token = req.header("x-github-token") || "";
+  if (!token) return res.status(400).json({ error: "Missing x-github-token header (fine-grained GitHub PAT with contents+pull-requests write)" });
+  const body = (req.body ?? {}) as { repo?: unknown; baseBranch?: unknown; title?: unknown; files?: unknown };
+  const repo = typeof body.repo === "string" ? body.repo.trim() : "";
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return res.status(400).json({ error: "repo must look like owner/name" });
+  const files = Array.isArray(body.files) ? (body.files as Record<string, unknown>[]) : [];
+  if (!files.length || files.length > 20) return res.status(400).json({ error: "files must contain 1–20 entries" });
+  for (const f of files) {
+    const p = String(f.path ?? "");
+    if (!p || p.startsWith("/") || p.split("/").includes("..") || typeof f.content !== "string" || f.content.length > 100_000) {
+      return res.status(400).json({ error: "Each file needs a safe relative path and content (≤100KB)" });
+    }
+  }
+  const baseBranch = typeof body.baseBranch === "string" && body.baseBranch.trim() ? body.baseBranch.trim() : "main";
+  const gh = async (method: string, path: string, payload?: unknown) => {
+    const r = await fetch(`https://api.github.com${path}`, {
+      method,
+      headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "user-agent": "DebugHunter", "content-type": "application/json" },
+      body: payload ? JSON.stringify(payload) : undefined,
+    });
+    const data = await r.json().catch(() => ({})) as Record<string, any>;
+    if (!r.ok) throw new Error(`GitHub API ${r.status} on ${method} ${path}: ${data.message ?? "request failed"}`);
+    return data;
+  };
+  try {
+    const ref = await gh("GET", `/repos/${repo}/git/ref/heads/${encodeURIComponent(baseBranch)}`);
+    const baseSha = ref.object?.sha as string;
+    const branch = `debughunter/fix-${randomUUID().slice(0, 8)}`;
+    await gh("POST", `/repos/${repo}/git/refs`, { ref: `refs/heads/${branch}`, sha: baseSha });
+    for (const f of files) {
+      const path = String(f.path);
+      let sha: string | undefined;
+      try {
+        const existing = await gh("GET", `/repos/${repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${encodeURIComponent(branch)}`);
+        sha = existing.sha as string;
+      } catch { sha = undefined; }
+      await gh("PUT", `/repos/${repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}`, {
+        message: `DebugHunter: add security fix for ${path}`,
+        content: Buffer.from(String(f.content)).toString("base64"),
+        branch,
+        ...(sha ? { sha } : {}),
+      });
+    }
+    const pr = await gh("POST", `/repos/${repo}/pulls`, {
+      title: typeof body.title === "string" && body.title.trim() ? body.title.trim().slice(0, 200) : "DebugHunter AI security fixes",
+      head: branch,
+      base: baseBranch,
+      body: "Created by **DebugHunter AI** from a real scan report.\n\nReview each file carefully before merging — patches are AI-generated starting points against the verified findings in the report.",
+    });
+    return res.status(201).json({ prUrl: pr.html_url as string, branch, number: pr.number as number });
+  } catch (e) {
+    return res.status(502).json({ error: e instanceof Error ? e.message : "GitHub PR creation failed" });
+  }
+});
+
 app.get("/api/scans/:keyId/status", (req, res) => {
   const keyId = req.params.keyId;
   const row = getKeyById(keyId);
-  if (!row) return res.status(404).json({ error: "Key not found" });
+  if (!row) {
+    // A failed verify removes its key row (free re-scan refunded) — still
+    // surface the recorded error from the in-memory scan instead of a 404.
+    const orphan = scans.get(keyId);
+    if (orphan?.error) {
+      return res.json({ keyId, status: "READY", keyMasked: "dh_once_••••••", projectName: "verify", steps: orphan.steps, logs: orphan.logs, report: null, error: orphan.error });
+    }
+    return res.status(404).json({ error: "Key not found" });
+  }
   // Ownership isolation: owned keys are only visible to their owner.
   // Legacy pre-auth keys (user_id NULL) stay visible to any signed-in user.
   if (row.userId && getBearerUserId(req) !== row.userId) {
