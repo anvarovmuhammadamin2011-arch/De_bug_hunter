@@ -3,17 +3,19 @@ import {
   ArrowRight, BookOpen, Bug, Check, ChevronDown, CircleCheck, Code, CreditCard, Download, EyeOff,
   FileText, Flame, FlaskConical, Gauge, History, KeyRound, LayoutDashboard, ListChecks, Lock,
   LoaderCircle, Menu, Play, Radar, RotateCcw, Shield, ShieldAlert, ShieldCheck, Sparkles,
-  Terminal, TriangleAlert, X, Zap,
+  Terminal, Trash2, TriangleAlert, X, Zap, LogOut,
 } from "lucide-react";
 import { CAPABILITY_TESTS, DOC_TABS, severityStyles } from "./data";
 import { CodeBlock, CopyBtn, DiffBlock, Logo, ScoreGauge, SectionHeading, StatusPill, Toast, copyText } from "./components";
-import { api, formatDate, type GeneratedKey, type KeyListItem, type ScanStatus, type Severity } from "./api";
+import { api, formatDate, setToken, type GeneratedKey, type KeyListItem, type ScanStatus, type Severity } from "./api";
 
 /* ------------------------------ routing ------------------------------ */
-type Route = { name: "landing" | "dashboard" | "report" | "docs"; id?: string };
+type Route = { name: "landing" | "dashboard" | "report" | "docs" | "auth"; id?: string; authMode?: "login" | "register" };
 function parseRoute(): Route {
   const p = window.location.pathname;
   if (p.startsWith("/dashboard")) return { name: "dashboard" };
+  if (p.startsWith("/register")) return { name: "auth", authMode: "register" };
+  if (p.startsWith("/login")) return { name: "auth", authMode: "login" };
   if (p.startsWith("/docs")) return { name: "docs" };
   const m = p.match(/^\/report\/(.+)$/);
   if (m) return { name: "report", id: decodeURIComponent(m[1]) };
@@ -21,7 +23,7 @@ function parseRoute(): Route {
 }
 
 /* ------------------------------ top nav ------------------------------ */
-function TopNav({ go, goAnchor, toast }: { go: (p: string) => void; goAnchor: (id: string) => void; toast: (m: string) => void }) {
+function TopNav({ go, goAnchor, user, onLogout }: { go: (p: string) => void; goAnchor: (id: string) => void; toast: (m: string) => void; user?: { email: string } | null; onLogout?: () => void }) {
   const [open, setOpen] = useState(false);
   const linkCls = "text-sm font-medium text-[#475569] hover:text-[#0F172A] transition-colors";
   const goAndClose = (fn: () => void) => () => { fn(); setOpen(false); };
@@ -36,8 +38,15 @@ function TopNav({ go, goAnchor, toast }: { go: (p: string) => void; goAnchor: (i
           <button className={linkCls} onClick={() => go("/dashboard")}>Live Demo</button>
         </nav>
         <div className="flex items-center gap-2.5">
-          <button onClick={() => { go("/dashboard"); toast("Demo workspace — backend keys are real, scans are live"); }} className="hidden sm:inline-flex text-sm font-semibold text-[#0F172A] px-3.5 py-2 rounded-lg hover:bg-[#F8FAFC] border border-transparent hover:border-[#E2E8F0] transition-colors">Sign In</button>
-          <button onClick={() => go("/dashboard")} className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs sm:text-sm font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] px-3 sm:px-4 py-2.5 rounded-lg transition-colors">
+          {user ? (
+            <>
+              <span className="hidden md:inline-flex max-w-[170px] truncate text-xs font-semibold text-[#475569] bg-[#F8FAFC] border border-[#E2E8F0] px-2.5 py-1.5 rounded-lg" title={user.email}>{user.email}</span>
+              <button onClick={onLogout} className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#475569] hover:text-red-600 px-2.5 py-2 rounded-lg transition-colors" aria-label="Sign out"><LogOut size={16} /></button>
+            </>
+          ) : (
+            <button onClick={() => go("/login")} className="hidden sm:inline-flex text-sm font-semibold text-[#0F172A] px-3.5 py-2 rounded-lg hover:bg-[#F8FAFC] border border-transparent hover:border-[#E2E8F0] transition-colors">Sign In</button>
+          )}
+          <button onClick={() => go(user ? "/dashboard" : "/login")} className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs sm:text-sm font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] px-3 sm:px-4 py-2.5 rounded-lg transition-colors">
             <KeyRound size={15} className="shrink-0" /> Get Audit Key
           </button>
           <button className="lg:hidden p-2 text-[#475569]" onClick={() => setOpen(!open)} aria-label="Menu">{open ? <X size={20} /> : <Menu size={20} />}</button>
@@ -72,7 +81,7 @@ const PLANS = [
   },
 ];
 
-function Landing({ go, goAnchor, toast, onSampleReport }: { go: (p: string) => void; goAnchor: (id: string) => void; toast: (m: string) => void; onSampleReport: () => void }) {
+function Landing({ go, goAnchor, toast, onSampleReport, user, onLogout }: { go: (p: string) => void; goAnchor: (id: string) => void; toast: (m: string) => void; onSampleReport: () => void; user?: { email: string } | null; onLogout?: () => void }) {
   const [ti, setTi] = useState(0);
   useEffect(() => {
     const t = setInterval(() => setTi((v) => (v + 1) % CAPABILITY_TESTS.length), 3400);
@@ -82,7 +91,7 @@ function Landing({ go, goAnchor, toast, onSampleReport }: { go: (p: string) => v
 
   return (
     <div className="bg-white text-[#0F172A]">
-      <TopNav go={go} goAnchor={goAnchor} toast={toast} />
+      <TopNav go={go} goAnchor={goAnchor} toast={toast} user={user} onLogout={onLogout} />
 
       <section className="relative overflow-hidden">
         <div className="absolute inset-0 bg-gradient-to-b from-[#EFF6FF]/70 via-white to-white pointer-events-none" />
@@ -289,6 +298,83 @@ function Landing({ go, goAnchor, toast, onSampleReport }: { go: (p: string) => v
   );
 }
 
+/* ------------------------------ auth view ------------------------------ */
+function AuthView({ initialMode, go, onAuth }: { initialMode: "login" | "register"; go: (p: string) => void; onAuth: (u: { id: string; email: string; name: string | null }, token: string) => void }) {
+  const [mode, setMode] = useState<"login" | "register">(initialMode);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [name, setName] = useState("");
+  const [acceptTerms, setAcceptTerms] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (mode === "register" && !acceptTerms) { setError("Please confirm the Terms checkbox to create an account"); return; }
+    setBusy(true);
+    try {
+      const r = mode === "register"
+        ? await api.register(email.trim(), password, name.trim() || null, acceptTerms)
+        : await api.login(email.trim(), password);
+      onAuth(r.user, r.token);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Authentication failed");
+    } finally { setBusy(false); }
+  };
+
+  const switchMode = (m: "login" | "register") => { setMode(m); setError(null); window.history.pushState({}, "", m === "login" ? "/login" : "/register"); };
+
+  return (
+    <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
+      <header className="bg-white border-b border-[#E2E8F0]"><div className="max-w-7xl mx-auto px-4 sm:px-6 h-[64px] flex items-center"><Logo onClick={() => go("/")} /></div></header>
+      <main className="flex-1 grid place-items-center px-4 py-12">
+        <div className="w-full max-w-md fade-up">
+          <div className="text-center">
+            <h1 className="text-2xl font-extrabold tracking-tight">{mode === "login" ? "Sign in to DebugHunter" : "Create your account"}</h1>
+            <p className="mt-1.5 text-sm text-[#475569]">Your keys and reports are private to your account.</p>
+          </div>
+          <div className="mt-6 bg-white border border-[#E2E8F0] rounded-2xl p-6">
+            <div className="grid grid-cols-2 gap-1.5 p-1.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl" role="tablist">
+              {(["login", "register"] as const).map((m) => (
+                <button key={m} role="tab" aria-selected={mode === m} onClick={() => switchMode(m)} className={`text-sm font-bold py-2 rounded-lg transition-colors ${mode === m ? "bg-white text-[#2563EB] border border-[#BFDBFE] shadow-sm" : "text-[#475569] border border-transparent"}`}>{m === "login" ? "Sign In" : "Register"}</button>
+              ))}
+            </div>
+            <form onSubmit={submit} className="mt-5 space-y-4">
+              {mode === "register" && (
+                <label className="block">
+                  <span className="text-xs font-bold tracking-wide">NAME</span>
+                  <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name" className="mt-1.5 w-full text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl px-3.5 py-3 outline-none focus:border-[#2563EB] focus:bg-white focus:ring-2 focus:ring-[#2563EB]/15 transition" />
+                </label>
+              )}
+              <label className="block">
+                <span className="text-xs font-bold tracking-wide">EMAIL</span>
+                <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@company.com" className="mt-1.5 w-full text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl px-3.5 py-3 outline-none focus:border-[#2563EB] focus:bg-white focus:ring-2 focus:ring-[#2563EB]/15 transition" />
+              </label>
+              <label className="block">
+                <span className="text-xs font-bold tracking-wide">PASSWORD {mode === "register" && <span className="font-normal text-[#94A3B8]">(min. 8 characters)</span>}</span>
+                <input type="password" required minLength={mode === "register" ? 8 : undefined} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" className="mt-1.5 w-full text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl px-3.5 py-3 outline-none focus:border-[#2563EB] focus:bg-white focus:ring-2 focus:ring-[#2563EB]/15 transition" />
+              </label>
+              {mode === "register" && (
+                <label className="flex items-start gap-2.5 text-[13px] leading-relaxed text-[#475569] cursor-pointer">
+                  <input type="checkbox" checked={acceptTerms} onChange={(e) => setAcceptTerms(e.target.checked)} className="mt-0.5 w-4 h-4 accent-[#2563EB] shrink-0" />
+                  <span>I confirm I will only run security tests on systems I own or have explicit written permission to test, and I accept the Terms of Service &amp; Privacy Policy.</span>
+                </label>
+              )}
+              {error && <div className="rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm px-3.5 py-2.5 flex items-start gap-2"><TriangleAlert size={15} className="shrink-0 mt-0.5" />{error}</div>}
+              <button type="submit" disabled={busy} className="w-full inline-flex items-center justify-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white font-semibold text-sm px-5 py-3.5 rounded-xl transition-colors">
+                {busy ? <LoaderCircle size={16} className="animate-spin" /> : <Lock size={15} />} {mode === "login" ? "Sign In" : "Create Account"}
+              </button>
+            </form>
+            <p className="mt-4 text-center text-xs text-[#94A3B8] leading-relaxed">Passwords are stored as scrypt hashes. API keys are stored as SHA-256 hashes. Scan evidence contains no source code.</p>
+          </div>
+          <button onClick={() => go("/")} className="mt-4 w-full text-center text-sm font-semibold text-[#2563EB] hover:text-[#1D4ED8]">← Back to landing page</button>
+        </div>
+      </main>
+    </div>
+  );
+}
+
 /* ------------------------------ dashboard ------------------------------ */
 function scoreTone(s: number | null) {
   if (s === null) return "text-[#475569]";
@@ -313,11 +399,11 @@ function snippetFor(framework: string, key: string): { install: string; code: st
   }
   return {
     install: "npm install @debughunter/agent",
-    code: `import express from "express";\nimport { debugHunterMiddleware } from "@debughunter/agent";\n\nconst app = express();\napp.use(debugHunterMiddleware({\n  apiKey: "${k}",\n  serverUrl: "${api.base}",\n}));\napp.use(express.json());\napp.listen(3000); // ← run your app: handshake in ~2s`,
+    code: `import express from "express";\nimport { debugHunterMiddleware } from "@debughunter/agent";\n\nconst app = express();\napp.use(debugHunterMiddleware({\n  apiKey: "${k}",\n  serverUrl: "${api.base}",\n  mode: "local", // localhost app → probes run here; omit for public URL (remote)\n}));\napp.use(express.json());\napp.listen(3000); // ← run your app: handshake in ~2s`,
   };
 }
 
-function AuditTable({ keys, onView }: { keys: KeyListItem[]; onView: (k: KeyListItem) => void }) {
+function AuditTable({ keys, onView, onDelete }: { keys: KeyListItem[]; onView: (k: KeyListItem) => void; onDelete?: (k: KeyListItem) => void }) {
   if (keys.length === 0) {
     return <p className="py-8 text-center text-sm text-[#94A3B8]">No keys yet. Generate one above — it will be stored in SQLite via the backend.</p>;
   }
@@ -350,9 +436,16 @@ function AuditTable({ keys, onView }: { keys: KeyListItem[]; onView: (k: KeyList
               <td className={`py-3.5 px-4 font-extrabold ${scoreTone(k.securityScore)}`}>{k.securityScore === null ? "—" : `${k.securityScore} / 100`}</td>
               <td className="py-3.5 px-4 text-[#475569] font-medium">{k.vulnerabilityCount === null ? "Not scanned yet" : `${k.vulnerabilityCount} found`}</td>
               <td className="py-3.5 pl-4 text-right">
-                <button onClick={() => onView(k)} className="inline-flex items-center gap-1 text-[13px] font-semibold text-[#2563EB] hover:text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] px-3 py-1.5 rounded-lg transition-colors">
-                  <FileText size={13} /> {k.reportId || k.status === "EXPIRED" ? "View Report" : k.status === "SCANNING" ? "Live Scan" : "Waiting for SDK"}
-                </button>
+                <div className="inline-flex items-center gap-1.5">
+                  <button onClick={() => onView(k)} className="inline-flex items-center gap-1 text-[13px] font-semibold text-[#2563EB] hover:text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] px-3 py-1.5 rounded-lg transition-colors">
+                    <FileText size={13} /> {k.reportId || k.status === "EXPIRED" ? "View Report" : k.status === "SCANNING" ? "Live Scan" : "Waiting for SDK"}
+                  </button>
+                  {onDelete && k.userId && (
+                    <button onClick={() => onDelete(k)} aria-label={`Delete ${k.projectName}`} title="Delete key & report (privacy: erase my data)" className="p-2 rounded-lg border border-[#E2E8F0] bg-white text-[#94A3B8] hover:text-red-600 hover:border-red-200 hover:bg-red-50 transition-colors">
+                      <Trash2 size={14} />
+                    </button>
+                  )}
+                </div>
               </td>
             </tr>
           ))}
@@ -362,7 +455,7 @@ function AuditTable({ keys, onView }: { keys: KeyListItem[]; onView: (k: KeyList
   );
 }
 
-function Dashboard({ go, toast }: { go: (p: string) => void; toast: (m: string) => void }) {
+function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: string) => void; user: { email: string } | null }) {
   const [tab, setTab] = useState<"overview" | "history" | "billing">("overview");
   const [project, setProject] = useState("my-api");
   const [framework, setFramework] = useState("express");
@@ -375,6 +468,9 @@ function Dashboard({ go, toast }: { go: (p: string) => void; toast: (m: string) 
   const [busy, setBusy] = useState(false);
   const [passiveUrl, setPassiveUrl] = useState("https://kun.uz");
   const termRef = useRef<HTMLDivElement>(null);
+
+  // Auth guard: dashboard is private — only your own keys/reports are visible.
+  useEffect(() => { if (!user) go("/login"); }, [user, go]);
 
   const loadKeys = useCallback(async () => {
     try {
@@ -477,6 +573,18 @@ function Dashboard({ go, toast }: { go: (p: string) => void; toast: (m: string) 
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
+  const deleteKey = async (k: KeyListItem) => {
+    if (!window.confirm(`Delete key ${k.keyMasked} and its report permanently? This erases the stored scan data for "${k.projectName}".`)) return;
+    try {
+      await api.deleteKey(k.id);
+      toast("Key and report deleted");
+      if (activeKeyId === k.id) { setActiveKeyId(null); setScan(null); }
+      await loadKeys();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Delete failed");
+    }
+  };
+
   const snippet = useMemo(() => snippetFor(framework, generated?.key ?? ""), [framework, generated?.key]);
   const readyCount = keys.filter((k) => k.status === "READY").length;
   const scanning = scan?.status === "SCANNING";
@@ -488,6 +596,8 @@ function Dashboard({ go, toast }: { go: (p: string) => void; toast: (m: string) 
     { id: "history" as const, label: "Audit History", icon: History },
     { id: "billing" as const, label: "Billing / Keys", icon: CreditCard },
   ];
+
+  if (!user) return null;
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex flex-col lg:flex-row">
@@ -537,10 +647,19 @@ function Dashboard({ go, toast }: { go: (p: string) => void; toast: (m: string) 
               <p className="text-sm text-[#475569] mt-1">Pay-per-scan in the hosted product. In this self-hosted build, keys are minted locally by the backend and stored in SQLite (<span className="font-mono">data/debughunter.db</span>) — status is always server-truth.</p>
               <div className="mt-6 bg-white border border-[#E2E8F0] rounded-2xl p-5 sm:p-6">
                 <h3 className="font-bold flex items-center gap-2"><KeyRound size={17} className="text-[#2563EB]" /> All keys (GET /api/keys)</h3>
-                <div className="mt-4"><AuditTable keys={keys} onView={viewKey} /></div>
+                <div className="mt-4"><AuditTable keys={keys} onView={viewKey} onDelete={(k) => void deleteKey(k)} /></div>
                 <div className="mt-4 flex flex-wrap gap-2.5">
                   <button onClick={() => setTab("overview")} className="inline-flex items-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold px-4 py-2.5 rounded-lg"><KeyRound size={15} /> Generate a one-time key</button>
                   <button onClick={() => void loadKeys()} className="inline-flex items-center gap-2 bg-white border border-[#E2E8F0] hover:border-slate-300 text-sm font-semibold px-4 py-2.5 rounded-lg"><RotateCcw size={15} /> Refresh from backend</button>
+                </div>
+                <div className="mt-5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
+                  <div className="text-sm font-bold flex items-center gap-2"><Zap size={15} className="text-[#2563EB]" /> Payments webhook (Lemon Squeezy / Paddle / Payme / Click)</div>
+                  <p className="mt-1.5 text-xs leading-relaxed text-[#475569]">To‘lov muvaffaqiyatli o‘tgach provideringiz quyidagi endpointga HMAC imzolangan webhook yuboradi — backend avtomatik `READY` kalit(lar) yaratib, hisobingizga biriktiradi:</p>
+                  <div className="mt-2 font-mono text-[12px] bg-white border border-[#E2E8F0] rounded-lg px-3 py-2 overflow-x-auto whitespace-pre">POST {api.base}/api/webhooks/payments
+x-webhook-signature: sha256=&lt;hmac-sha256(PAYMENTS_WEBHOOK_SECRET, rawBody)&gt;
+x-webhook-id: evt_… (idempotent)
+{"{"} "id":"evt_…", "userId":"…", "quantity":1, "projectName":"pro-scan" {"}"}</div>
+                  <p className="mt-2 text-[11px] text-[#94A3B8]">Server tomonda `PAYMENTS_WEBHOOK_SECRET` env’ini provider secretiga tenglab qo‘ying. Xalqaro sotuv üçün Lemon Squeezy/Paddle, O‘zbekiston uchun Payme/Click merchant webhooklari ham shu bitta endpointga moslanadi.</p>
                 </div>
               </div>
             </div>
@@ -697,7 +816,7 @@ function Dashboard({ go, toast }: { go: (p: string) => void; toast: (m: string) 
                   <h3 className="font-bold flex items-center gap-2"><History size={17} className="text-[#2563EB]" /> Audit History</h3>
                   {tab === "overview" && <button onClick={() => setTab("history")} className="text-sm font-semibold text-[#2563EB] hover:text-[#1D4ED8]">View all →</button>}
                 </div>
-                <AuditTable keys={keys} onView={viewKey} />
+                <AuditTable keys={keys} onView={viewKey} onDelete={(k) => void deleteKey(k)} />
                 <p className="mt-3 text-xs text-[#94A3B8]">Source: GET /api/keys (SQLite). EXPIRED keys are permanently burned — handshake attempts with them return 403.</p>
               </section>
             </>
@@ -709,7 +828,7 @@ function Dashboard({ go, toast }: { go: (p: string) => void; toast: (m: string) 
 }
 
 /* ------------------------------ report ------------------------------ */
-function Report({ keyId, go, toast }: { keyId: string; go: (p: string) => void; toast: (m: string) => void }) {
+function Report({ keyId, go, toast, user, onLogout }: { keyId: string; go: (p: string) => void; toast: (m: string) => void; user?: { email: string } | null; onLogout?: () => void }) {
   const [scan, setScan] = useState<ScanStatus | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [filter, setFilter] = useState<"All" | Severity>("All");
@@ -718,7 +837,10 @@ function Report({ keyId, go, toast }: { keyId: string; go: (p: string) => void; 
   const [fixed, setFixed] = useState<Set<string>>(new Set());
   const [showPassed, setShowPassed] = useState(false);
 
+  useEffect(() => { if (!user) go("/login"); }, [user, go]);
+
   useEffect(() => {
+    if (!user) return;
     let stopped = false;
     let timer: number | undefined;
     const tick = async () => {
@@ -736,7 +858,7 @@ function Report({ keyId, go, toast }: { keyId: string; go: (p: string) => void; 
     };
     void tick();
     return () => { stopped = true; window.clearTimeout(timer); };
-  }, [keyId]);
+  }, [keyId, user]);
 
   const report = scan?.report ?? null;
   const findings = useMemo(() => report?.vulnerabilities ?? [], [report]);
@@ -752,7 +874,7 @@ function Report({ keyId, go, toast }: { keyId: string; go: (p: string) => void; 
 
   const header = (
     <div className="min-h-screen bg-[#F8FAFC]">
-      <TopNav go={go} goAnchor={(id) => { go("/"); setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth" }), 80); }} toast={toast} />
+      <TopNav go={go} goAnchor={(id) => { go("/"); setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth" }), 80); }} toast={toast} user={user} onLogout={onLogout} />
       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
         <button onClick={() => go("/dashboard")} className="no-print text-sm font-semibold text-[#2563EB] hover:text-[#1D4ED8]">← Back to Dashboard</button>
         {headerBody()}
@@ -1019,6 +1141,7 @@ function Report({ keyId, go, toast }: { keyId: string; go: (p: string) => void; 
     );
   }
 
+  if (!user) return null;
   return header;
 }
 
@@ -1031,13 +1154,13 @@ const FAQS = [
   { q: "What happens after I get a report?", a: "Each finding ships with the exact probe replay (method, path, payload, status codes, response snippet) and a copy-paste patch. Apply the fixes, mint a fresh one-time key, and re-scan to verify. Old reports and burned keys stay in GET /api/keys forever." },
 ];
 
-function Docs({ go, toast }: { go: (p: string) => void; toast: (m: string) => void }) {
+function Docs({ go, toast, user, onLogout }: { go: (p: string) => void; toast: (m: string) => void; user?: { email: string } | null; onLogout?: () => void }) {
   const [tab, setTab] = useState(DOC_TABS[0].id);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const active = DOC_TABS.find((t) => t.id === tab) ?? DOC_TABS[0];
   return (
     <div className="bg-white min-h-screen">
-      <TopNav go={go} goAnchor={(id) => { go("/"); setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth" }), 80); }} toast={toast} />
+      <TopNav go={go} goAnchor={(id) => { go("/"); setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth" }), 80); }} toast={toast} user={user} onLogout={onLogout} />
       <main className="max-w-6xl mx-auto px-4 sm:px-6 py-10 sm:py-14">
         <div className="inline-flex items-center gap-1.5 text-[11px] font-bold tracking-[0.14em] uppercase text-[#2563EB] bg-[#EFF6FF] border border-[#BFDBFE] px-3 py-1 rounded-full"><BookOpen size={12} /> SDK Documentation</div>
         <h1 className="mt-4 text-3xl sm:text-4xl font-extrabold tracking-tight">Attach the agent in two lines.</h1>
@@ -1131,6 +1254,40 @@ export default function App() {
   const [route, setRoute] = useState<Route>(() => parseRoute());
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
+  const [user, setUser] = useState<{ id: string; email: string; name: string | null } | null>(() => {
+    try { const raw = localStorage.getItem("dh_user"); return raw ? JSON.parse(raw) : null; } catch { return null; }
+  });
+
+  const onAuth = useCallback((u: { id: string; email: string; name: string | null }, token: string) => {
+    setToken(token);
+    try { localStorage.setItem("dh_user", JSON.stringify(u)); } catch { /* noop */ }
+    setUser(u);
+    window.history.pushState({}, "", "/dashboard");
+    setRoute({ name: "dashboard" });
+    window.scrollTo({ top: 0 });
+  }, []);
+
+  const onLogout = useCallback(() => {
+    setToken(null);
+    try { localStorage.removeItem("dh_user"); } catch { /* noop */ }
+    setUser(null);
+    window.history.pushState({}, "", "/");
+    setRoute({ name: "landing" });
+    window.scrollTo({ top: 0 });
+  }, []);
+
+  useEffect(() => {
+    const onUnauth = () => {
+      try { localStorage.removeItem("dh_user"); } catch { /* noop */ }
+      setUser(null);
+      if (parseRoute().name !== "auth" && parseRoute().name !== "landing") {
+        window.history.pushState({}, "", "/login");
+        setRoute({ name: "auth", authMode: "login" });
+      }
+    };
+    window.addEventListener("dh:unauthorized", onUnauth);
+    return () => window.removeEventListener("dh:unauthorized", onUnauth);
+  }, []);
 
   const toast = useCallback((m: string) => {
     setToastMsg(m);
@@ -1175,10 +1332,11 @@ export default function App() {
 
   return (
     <>
-      {route.name === "landing" && <Landing go={go} goAnchor={goAnchor} toast={toast} onSampleReport={() => void onSampleReport()} />}
-      {route.name === "dashboard" && <Dashboard go={go} toast={toast} />}
-      {route.name === "report" && <Report keyId={route.id ?? ""} go={go} toast={toast} />}
-      {route.name === "docs" && <Docs go={go} toast={toast} />}
+      {route.name === "landing" && <Landing go={go} goAnchor={goAnchor} toast={toast} onSampleReport={() => void onSampleReport()} user={user} onLogout={onLogout} />}
+      {route.name === "auth" && <AuthView initialMode={route.authMode ?? "login"} go={go} onAuth={onAuth} />}
+      {route.name === "dashboard" && <Dashboard go={go} toast={toast} user={user} />}
+      {route.name === "report" && <Report keyId={route.id ?? ""} go={go} toast={toast} user={user} onLogout={onLogout} />}
+      {route.name === "docs" && <Docs go={go} toast={toast} user={user} onLogout={onLogout} />}
       <Toast msg={toastMsg} />
     </>
   );

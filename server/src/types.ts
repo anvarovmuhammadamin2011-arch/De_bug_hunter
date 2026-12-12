@@ -19,6 +19,7 @@ export interface AuditKeyRow {
   key: string;
   /** First 14 chars of the plaintext key, for masked display only. */
   keyHint: string | null;
+  userId: string | null;
   projectName: string;
   status: KeyStatus;
   createdAt: string;

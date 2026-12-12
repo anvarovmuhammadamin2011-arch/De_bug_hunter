@@ -21,6 +21,20 @@ CREATE TABLE IF NOT EXISTS audit_keys (
   created_at TEXT NOT NULL,
   used_at TEXT
 );
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  email TEXT UNIQUE NOT NULL,
+  name TEXT,
+  password_hash TEXT NOT NULL,
+  tos_accepted INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS payment_events (
+  id TEXT PRIMARY KEY,
+  provider_event_id TEXT UNIQUE NOT NULL,
+  payload TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS audit_reports (
   id TEXT PRIMARY KEY,
   audit_key_id TEXT NOT NULL REFERENCES audit_keys(id),
@@ -46,6 +60,10 @@ for (const [col, type] of [["executive_summary", "TEXT"], ["attack_chain", "TEXT
 const columns = db.prepare("PRAGMA table_info(audit_keys)").all() as { name: string }[];
 if (!columns.some((c) => c.name === "key_hint")) {
   db.exec("ALTER TABLE audit_keys ADD COLUMN key_hint TEXT");
+}
+if (!columns.some((c) => c.name === "user_id")) {
+  // Pre-auth legacy keys keep user_id NULL (visible to any signed-in user as legacy data).
+  db.exec("ALTER TABLE audit_keys ADD COLUMN user_id TEXT REFERENCES users(id)");
 }
 export function hashKey(secret: string): string {
   return createHash("sha256").update(secret).digest("hex");
@@ -81,6 +99,7 @@ function rowToKey(r: Record<string, unknown>): AuditKeyRow {
     id: r.id as string,
     key: r.key as string,
     keyHint: (r.key_hint as string | null) ?? null,
+    userId: (r.user_id as string | null) ?? null,
     projectName: r.project_name as string,
     status: r.status as KeyStatus,
     createdAt: r.created_at as string,
@@ -88,20 +107,84 @@ function rowToKey(r: Record<string, unknown>): AuditKeyRow {
   };
 }
 
-export function generateAuditKey(projectName: string): { auditKey: AuditKeyRow; secret: string } {
+export function generateAuditKey(projectName: string, userId: string | null = null): { auditKey: AuditKeyRow; secret: string } {
   const secret = `dh_once_${randomBytes(12).toString("hex")}`; // 24 hex chars — returned ONCE, never stored
   const row: AuditKeyRow = {
     id: randomUUID(),
     key: hashKey(secret),
     keyHint: secret.slice(0, 14),
+    userId,
     projectName: projectName.trim() || "unnamed-project",
     status: "READY",
     createdAt: new Date().toISOString(),
     usedAt: null,
   };
-  db.prepare("INSERT INTO audit_keys (id, key, key_hint, project_name, status, created_at, used_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-    .run(row.id, row.key, row.keyHint, row.projectName, row.status, row.createdAt, null);
+  db.prepare("INSERT INTO audit_keys (id, key, key_hint, user_id, project_name, status, created_at, used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+    .run(row.id, row.key, row.keyHint, row.userId, row.projectName, row.status, row.createdAt, null);
   return { auditKey: row, secret };
+}
+
+/** Owner-scoped list: own keys + legacy pre-auth keys (user_id NULL). */
+export function listKeysForUser(userId: string | null): KeyListItem[] {
+  if (!userId) return listKeys();
+  const rows = db.prepare(`
+    SELECT k.*, r.id AS report_id, r.security_score AS score, r.target_url AS target_url, r.vulnerabilities AS vulns
+    FROM audit_keys k LEFT JOIN audit_reports r ON r.audit_key_id = k.id
+    WHERE k.user_id = ? OR k.user_id IS NULL
+    ORDER BY k.created_at DESC
+  `).all(userId) as Record<string, unknown>[];
+  return rows.map(keyRowToListItem);
+}
+
+/** Delete a key and its reports. Only the owner (or legacy-key holder rules) may delete. */
+export function deleteKeyForUser(keyId: string, userId: string): boolean {
+  const key = getKeyById(keyId);
+  if (!key || key.userId !== userId) return false;
+  const tx = db.transaction(() => {
+    db.prepare("DELETE FROM audit_reports WHERE audit_key_id = ?").run(keyId);
+    db.prepare("DELETE FROM audit_keys WHERE id = ?").run(keyId);
+  });
+  tx();
+  return true;
+}
+
+/* ------------------------------- users ------------------------------- */
+export interface UserRow { id: string; email: string; name: string | null; passwordHash: string; tosAccepted: boolean; createdAt: string }
+
+function rowToUser(r: Record<string, unknown>): UserRow {
+  return {
+    id: r.id as string, email: r.email as string, name: (r.name as string | null) ?? null,
+    passwordHash: r.password_hash as string, tosAccepted: Boolean(r.tos_accepted), createdAt: r.created_at as string,
+  };
+}
+
+export function createUser(email: string, name: string | null, passwordHash: string, tosAccepted: boolean): UserRow {
+  const id = randomUUID();
+  const createdAt = new Date().toISOString();
+  db.prepare("INSERT INTO users (id, email, name, password_hash, tos_accepted, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+    .run(id, email.toLowerCase(), name, passwordHash, tosAccepted ? 1 : 0, createdAt);
+  return { id, email: email.toLowerCase(), name, passwordHash, tosAccepted, createdAt };
+}
+
+export function getUserByEmail(email: string): UserRow | null {
+  const r = db.prepare("SELECT * FROM users WHERE email = ?").get(email.toLowerCase()) as Record<string, unknown> | undefined;
+  return r ? rowToUser(r) : null;
+}
+
+export function getUserById(id: string): UserRow | null {
+  const r = db.prepare("SELECT * FROM users WHERE id = ?").get(id) as Record<string, unknown> | undefined;
+  return r ? rowToUser(r) : null;
+}
+
+/** Idempotency for payment webhooks: returns false if this event was already processed. */
+export function claimPaymentEvent(providerEventId: string, payload: unknown): boolean {
+  try {
+    db.prepare("INSERT INTO payment_events (id, provider_event_id, payload, created_at) VALUES (?, ?, ?, ?)")
+      .run(randomUUID(), providerEventId, JSON.stringify(payload), new Date().toISOString());
+    return true;
+  } catch {
+    return false; // unique constraint → duplicate delivery
+  }
 }
 
 export function getKeyById(id: string): AuditKeyRow | null {
@@ -122,25 +205,27 @@ export interface KeyListItem extends Omit<AuditKeyRow, "key" | "keyHint"> {
   targetUrl: string | null;
 }
 
+function keyRowToListItem(r: Record<string, unknown>): KeyListItem {
+  const k = rowToKey(r);
+  let vulnCount: number | null = null;
+  try { vulnCount = r.vulns ? (JSON.parse(r.vulns as string) as unknown[]).length : null; } catch { vulnCount = null; }
+  return {
+    id: k.id, userId: k.userId, projectName: k.projectName, status: k.status, createdAt: k.createdAt, usedAt: k.usedAt,
+    keyMasked: maskHint(k.keyHint),
+    reportId: (r.report_id as string | null) ?? null,
+    securityScore: (r.score as number | null) ?? null,
+    vulnerabilityCount: vulnCount,
+    targetUrl: (r.target_url as string | null) ?? null,
+  };
+}
+
 export function listKeys(): KeyListItem[] {
   const rows = db.prepare(`
     SELECT k.*, r.id AS report_id, r.security_score AS score, r.target_url AS target_url, r.vulnerabilities AS vulns
     FROM audit_keys k LEFT JOIN audit_reports r ON r.audit_key_id = k.id
     ORDER BY k.created_at DESC
   `).all() as Record<string, unknown>[];
-  return rows.map((r) => {
-    const k = rowToKey(r);
-    let vulnCount: number | null = null;
-    try { vulnCount = r.vulns ? (JSON.parse(r.vulns as string) as unknown[]).length : null; } catch { vulnCount = null; }
-    return {
-      id: k.id, projectName: k.projectName, status: k.status, createdAt: k.createdAt, usedAt: k.usedAt,
-      keyMasked: maskHint(k.keyHint),
-      reportId: (r.report_id as string | null) ?? null,
-      securityScore: (r.score as number | null) ?? null,
-      vulnerabilityCount: vulnCount,
-      targetUrl: (r.target_url as string | null) ?? null,
-    };
-  });
+  return rows.map(keyRowToListItem);
 }
 
 export function setKeyStatus(id: string, status: KeyStatus, usedAt: string | null = null): void {

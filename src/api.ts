@@ -9,6 +9,7 @@ export type Severity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
 
 export interface KeyListItem {
   id: string;
+  userId?: string | null;
   projectName: string;
   status: KeyStatus;
   createdAt: string;
@@ -84,12 +85,29 @@ export interface ScanStatus {
   error: string | null;
 }
 
+const TOKEN_KEY = "dh_token";
+export function getToken(): string | null {
+  try { return localStorage.getItem(TOKEN_KEY); } catch { return null; }
+}
+export function setToken(token: string | null): void {
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch { /* private mode */ }
+}
+
+export interface AuthUser { id: string; email: string; name: string | null }
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    headers: { "content-type": "application/json" },
-    ...init,
-  });
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  const token = getToken();
+  if (token && !path.startsWith("/api/auth")) headers.authorization = `Bearer ${token}`;
+  const res = await fetch(`${API_BASE}${path}`, { headers, ...init });
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (res.status === 401 && !path.startsWith("/api/auth")) {
+    setToken(null);
+    window.dispatchEvent(new Event("dh:unauthorized"));
+  }
   if (!res.ok) {
     throw new Error(String(body.error ?? `Request failed (${res.status})`));
   }
@@ -99,6 +117,12 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   base: API_BASE,
   health: () => req<{ ok: boolean; ai: string; model: string }>("/health"),
+  register: (email: string, password: string, name: string | null, acceptTerms: boolean) =>
+    req<{ token: string; user: AuthUser }>("/api/auth/register", { method: "POST", body: JSON.stringify({ email, password, name, acceptTerms }) }),
+  login: (email: string, password: string) =>
+    req<{ token: string; user: AuthUser }>("/api/auth/login", { method: "POST", body: JSON.stringify({ email, password }) }),
+  me: () => req<{ user: AuthUser | null }>("/api/auth/me"),
+  deleteKey: (keyId: string) => req<{ deleted: boolean }>(`/api/keys/${encodeURIComponent(keyId)}`, { method: "DELETE" }),
   generateKey: (projectName: string) =>
     req<GeneratedKey>("/api/keys/generate", { method: "POST", body: JSON.stringify({ projectName }) }),
   listKeys: async (): Promise<KeyListItem[]> => {

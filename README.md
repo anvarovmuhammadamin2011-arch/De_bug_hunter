@@ -69,6 +69,38 @@ to `EXPIRED` (`usedAt` set) — reuse returns 403 forever.
 - `demo-vulnerable-app/server.ts` — intentionally vulnerable target (no rate limit, no auth, leaky errors)
 - `src/` — React frontend wired to the real API (dashboard polling, report from `GET /api/scans/:keyId/status`)
 
+## Auth, isolation & payments
+
+- **Accounts:** `POST /api/auth/register` (email + password ≥8, ToS acceptance
+  required) and `POST /api/auth/login`; scrypt password hashes, HS256 bearer
+  tokens (set `AUTH_SECRET` in production). Dashboard/report APIs require auth;
+  every user sees only their own keys/reports (pre-auth legacy keys with
+  `user_id NULL` remain visible to signed-in users during the transition).
+  `DELETE /api/keys/:id` erases a key + its report (privacy).
+- **Payments:** `POST /api/webhooks/payments` — HMAC-SHA256 signed
+  (`x-webhook-signature: sha256=<hex>` of the raw body with
+  `PAYMENTS_WEBHOOK_SECRET`), idempotent by event id. A completed payment
+  mints READY keys for `userId`/`email`. Wire Lemon Squeezy/Paddle (global)
+  or Payme/Click (UZ) merchant webhooks to this endpoint.
+- **SDK modes:** `mode: "remote"` (default) — backend probes your public URL.
+  `mode: "local"` — probes run inside the SDK on your machine (localhost
+  apps) and only findings are sent to `POST /api/agent/local-results`.
+
+## Beta checklist (before public launch)
+
+- [ ] 5–10 developers run the SDK against their own Express/Nest/FastAPI/Django
+      staging apps; record handshake failures and false positives.
+- [ ] Verify Gemini patches actually compile/apply in each framework
+      (rate-limit, auth middleware, parameterized queries, helmet).
+- [ ] Self-audit: run a passive audit + deep scan against DebugHunter itself.
+- [ ] Confirm key lifecycle edge cases: reuse after burn (403), concurrent
+      handshake while SCANNING (403), delete key/report erasure.
+- [ ] Publish `@debughunter/agent` to npm (see `sdk/README.md`); Python SDK
+      for FastAPI/Django is still a roadmap item (PyPI).
+- [ ] Set production secrets: `AUTH_SECRET`, `PAYMENTS_WEBHOOK_SECRET`,
+      `GEMINI_API_KEY`; keep `DH_ALLOW_PRIVATE_TARGETS` unset/false.
+- [ ] Load/cold-start test on Render free tier (sleep + ephemeral SQLite).
+
 ## Deploy on Render (single Web Service)
 
 The backend serves the built frontend from `dist/` when present, so one

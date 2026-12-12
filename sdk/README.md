@@ -42,6 +42,25 @@ attachDebugHunter(app, {
 app.listen(3000);
 ```
 
+### Local Mode (app runs on localhost)
+
+If your app is **not reachable from the internet** (e.g. `localhost:3000` in
+development), the backend cannot probe it. Use `mode: "local"` — the SDK runs
+the probes **on your machine** against your local app and sends only the
+findings to the backend for AI analysis. Your `localhost` is never contacted
+by our servers.
+
+```js
+app.use(debugHunterMiddleware({
+  apiKey: "dh_once_...",
+  serverUrl: "https://de-bug-hunter.onrender.com",
+  mode: "local",
+}));
+```
+
+Remote mode (default) is for apps deployed at a public/staging URL: the
+backend probes `baseUrl` directly over the internet.
+
 ## Options
 
 | Option | Default | Description |
@@ -50,6 +69,7 @@ app.listen(3000);
 | `serverUrl` | `http://127.0.0.1:4000` | DebugHunter backend base URL |
 | `baseUrl` | derived from socket | Public base URL of your app (set when behind a proxy with a different public address) |
 | `port` | — | Port hint used to derive `baseUrl` |
+| `mode` | `"remote"` | `"local"` = probes run in the SDK on this machine; findings are sent to the backend. `"remote"` = backend probes your public URL |
 | `delayMs` | `2000` | Handshake delay after boot |
 | `quiet` | `false` | Silence console logs |
 

@@ -16,6 +16,8 @@
  * dependencies and does not require @types/express in the consumer project.
  */
 
+import { runLocalScan } from "./local-scanner.js";
+
 /** Minimal structural subset of an Express/Connect request used by the SDK. */
 export interface DHRequest {
   app?: unknown;
@@ -38,6 +40,12 @@ export interface DebugHunterOptions {
   baseUrl?: string;
   /** Explicit port hint used if baseUrl is not given (attachDebugHunter usually fills this in). */
   port?: number;
+  /**
+   * "remote" (default): backend probes your public/staging URL.
+   * "local": SDK runs the probes on this machine against localhost and only
+   * sends findings to the backend — for apps that are not internet-reachable.
+   */
+  mode?: "remote" | "local";
   /** Delay before handshake after boot (default 2000ms) */
   delayMs?: number;
   /** Silence console output */
@@ -114,13 +122,37 @@ async function sendHandshake(opts: DebugHunterOptions, baseUrl: string, routes: 
   }
 }
 
+async function sendLocalResults(opts: DebugHunterOptions, baseUrl: string, routes: DiscoveredRoute[]): Promise<void> {
+  const serverUrl = (opts.serverUrl ?? "http://127.0.0.1:4000").replace(/\/$/, "");
+  const log = (...args: unknown[]) => { if (!opts.quiet) console.log("[debughunter]", ...args); };
+  try {
+    log(`local mode: probing ${baseUrl} on this machine (${routes.length} routes)…`);
+    const result = await runLocalScan(baseUrl, routes);
+    for (const line of result.logs) log(line);
+    const res = await fetch(`${serverUrl}/api/agent/local-results`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-debughunter-key": opts.apiKey },
+      body: JSON.stringify({ baseUrl, routes, findings: result.findings, passedChecks: result.passedChecks, checksRun: result.checksRun, logs: result.logs }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      log(`local results rejected (${res.status}): ${(body as { error?: string }).error ?? "unknown error"}`);
+      return;
+    }
+    log(`local results accepted · ${result.findings.length} finding(s) sent for AI analysis · watch the dashboard`);
+  } catch (err) {
+    log("local scan failed:", err instanceof Error ? err.message : err);
+  }
+}
+
 function scheduleHandshake(opts: DebugHunterOptions, getApp: () => unknown, getBaseUrl: () => string | null): void {
   const delay = opts.delayMs ?? 2000;
   const timer = setTimeout(() => {
     const baseUrl = getBaseUrl();
     if (!baseUrl) return;
     const routes = extractExpressRoutes(getApp());
-    void sendHandshake(opts, baseUrl, routes);
+    if (opts.mode === "local") void sendLocalResults(opts, baseUrl, routes);
+    else void sendHandshake(opts, baseUrl, routes);
   }, delay) as unknown as { unref?: () => void };
   timer.unref?.();
 }

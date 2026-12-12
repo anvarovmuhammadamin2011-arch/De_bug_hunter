@@ -2,14 +2,16 @@ import cors from "cors";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { analyzeWithAI } from "./ai.js";
 import {
-  generateAuditKey, getKeyById, getKeyBySecret, getReportByKeyId, listKeys,
+  claimPaymentEvent, createUser, deleteKeyForUser, generateAuditKey, getKeyById, getKeyBySecret,
+  getReportByKeyId, getUserByEmail, listKeysForUser,
   maskHint, maskKey, newId, saveReport, setKeyStatus,
 } from "./db.js";
+import { getBearerUserId, hashPassword, requireAuth, signToken, verifyPassword, type AuthenticatedRequest } from "./auth.js";
 import { passiveHeaderAudit } from "./passive.js";
 import { runScanner } from "./scanner.js";
 import { envAllowsPrivateTargets } from "./ssrf.js";
@@ -23,13 +25,57 @@ try { process.loadEnvFile(); } catch { /* .env optional */ }
 const PORT = Number(process.env.SERVER_PORT || process.env.PORT || 4000);
 const app = express();
 
+app.set("trust proxy", 1);
+
+// CORS: localhost dev origins + FRONTEND_ORIGIN only. Same-origin requests
+// (Render single-service mode) don't need CORS at all.
+const extraOrigin = process.env.FRONTEND_ORIGIN;
 app.use(cors({
   origin: (origin, cb) => {
-    if (!origin || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return cb(null, true);
-    return cb(null, true); // local-dev tool: allow any origin, target apps are local too
+    if (!origin) return cb(null, true);
+    if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return cb(null, true);
+    if (extraOrigin && origin === extraOrigin) return cb(null, true);
+    return cb(null, false);
   },
 }));
-app.use(express.json({ limit: "1mb" }));
+
+// Security headers on every response (self-audit: our own surface should pass).
+app.use((req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  if (req.path.startsWith("/api/")) {
+    res.setHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+    res.setHeader("X-Frame-Options", "DENY");
+  } else {
+    res.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'");
+    res.setHeader("X-Frame-Options", "DENY");
+  }
+  if (req.secure || req.header("x-forwarded-proto") === "https") {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+  next();
+});
+
+// Capture raw body for webhook HMAC verification.
+app.use(express.json({ limit: "1mb", verify: (req, _res, buf) => { (req as AuthenticatedRequest & { rawBody?: Buffer }).rawBody = buf; } }));
+
+/** Minimal in-memory sliding-window rate limiter (per IP). */
+function rateLimit(max: number, windowMs = 60_000) {
+  const hits = new Map<string, number[]>();
+  return (req: Request, res: Response, next: NextFunction) => {
+    const key = req.ip || req.socket.remoteAddress || "unknown";
+    const now = Date.now();
+    const recent = (hits.get(key) ?? []).filter((t) => now - t < windowMs);
+    recent.push(now);
+    hits.set(key, recent);
+    if (recent.length > max) {
+      res.setHeader("Retry-After", String(Math.ceil(windowMs / 1000)));
+      return res.status(429).json({ error: "Too many requests — slow down and retry shortly" });
+    }
+    return next();
+  };
+}
 
 const scans = new Map<string, ScanState>();
 const demoChildren = new Map<string, ChildProcess>();
@@ -151,9 +197,36 @@ app.get("/health", (_req, res) => {
   });
 });
 
-app.post("/api/keys/generate", (req, res) => {
+/* ------------------------------- auth ------------------------------- */
+app.post("/api/auth/register", rateLimit(10), (req, res) => {
+  const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+  const password = typeof req.body?.password === "string" ? req.body.password : "";
+  const name = typeof req.body?.name === "string" && req.body.name.trim() ? req.body.name.trim().slice(0, 80) : null;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: "Valid email is required" });
+  if (password.length < 8) return res.status(400).json({ error: "Password must be at least 8 characters" });
+  if (req.body?.acceptTerms !== true) return res.status(400).json({ error: "You must accept the Terms (confirm you only scan systems you own or have written permission to test)" });
+  if (getUserByEmail(email)) return res.status(409).json({ error: "An account with this email already exists — sign in instead" });
+  const user = createUser(email, name, hashPassword(password), true);
+  return res.status(201).json({ token: signToken(user), user: { id: user.id, email: user.email, name: user.name } });
+});
+
+app.post("/api/auth/login", rateLimit(10), (req, res) => {
+  const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+  const password = typeof req.body?.password === "string" ? req.body.password : "";
+  const user = getUserByEmail(email);
+  if (!user || !verifyPassword(password, user.passwordHash)) return res.status(401).json({ error: "Invalid email or password" });
+  return res.json({ token: signToken(user), user: { id: user.id, email: user.email, name: user.name } });
+});
+
+app.get("/api/auth/me", requireAuth, (req: AuthenticatedRequest, res) => {
+  const user = getUserByEmail(req.userEmail ?? "");
+  return res.json({ user: user ? { id: user.id, email: user.email, name: user.name } : null });
+});
+
+/* ------------------------------- keys ------------------------------- */
+app.post("/api/keys/generate", requireAuth, rateLimit(20), (req: AuthenticatedRequest, res) => {
   const projectName = typeof req.body?.projectName === "string" ? req.body.projectName : "unnamed-project";
-  const { auditKey: row, secret } = generateAuditKey(projectName);
+  const { auditKey: row, secret } = generateAuditKey(projectName, req.userId ?? null);
   const serverUrl = `http://127.0.0.1:${PORT}`;
   res.status(201).json({
     id: row.id,
@@ -163,14 +236,20 @@ app.post("/api/keys/generate", (req, res) => {
     createdAt: row.createdAt,
     integration: {
       install: "npm install @debughunter/agent  # in this repo: use the local path below",
-      code: `import express from "express";\nimport { debugHunterMiddleware } from "../sdk/debughunter-agent.js";\n\nconst app = express();\napp.use(debugHunterMiddleware({\n  apiKey: "${secret}",\n  serverUrl: "${serverUrl}",\n}));\napp.use(express.json());\n// …your routes…\napp.listen(3000); // handshake fires automatically`,
+      code: `import express from "express";\nimport { debugHunterMiddleware } from "@debughunter/agent";\n\nconst app = express();\napp.use(debugHunterMiddleware({\n  apiKey: "${secret}",\n  serverUrl: "${serverUrl}",\n  mode: "local", // localhost app → SDK probes locally; omit for public/staging URL\n}));\napp.use(express.json());\n// …your routes…\napp.listen(3000); // handshake fires automatically`,
       note: "Run your app once — the SDK handshakes, the scan runs, and this key burns itself when the report seals.",
     },
   });
 });
 
-app.get("/api/keys", (_req, res) => {
-  res.json({ keys: listKeys() });
+app.get("/api/keys", requireAuth, (req: AuthenticatedRequest, res) => {
+  res.json({ keys: listKeysForUser(req.userId ?? null) });
+});
+
+app.delete("/api/keys/:keyId", requireAuth, (req: AuthenticatedRequest, res) => {
+  const ok = deleteKeyForUser(String(req.params.keyId), req.userId ?? "");
+  if (!ok) return res.status(404).json({ error: "Key not found (or not yours to delete)" });
+  return res.json({ deleted: true });
 });
 
 app.post("/api/agent/handshake", (req, res) => {
@@ -193,10 +272,93 @@ app.post("/api/agent/handshake", (req, res) => {
   return res.status(202).json({ scanId: row.id, keyId: row.id, status: "SCANNING" as KeyStatus });
 });
 
+/**
+ * Local Mode: the SDK ran the probes on the customer's own machine (target
+ * was localhost, unreachable from here) and ships the raw findings. We never
+ * fetch the target — we only run AI analysis over the supplied evidence,
+ * seal the report, and burn the key.
+ */
+app.post("/api/agent/local-results", (req, res) => {
+  const secret = req.header("x-debughunter-key") || "";
+  const row = secret ? getKeyBySecret(secret) : null;
+  if (!row || row.status !== "READY") {
+    return res.status(403).json({ error: "API Key invalid or already expired" });
+  }
+  const body = req.body as { baseUrl?: unknown; routes?: unknown; findings?: unknown; passedChecks?: unknown; checksRun?: unknown; logs?: unknown };
+  if (typeof body?.baseUrl !== "string" || !Array.isArray(body.findings)) {
+    return res.status(400).json({ error: "Expected { baseUrl, routes, findings[], passedChecks[], checksRun }" });
+  }
+  const allowedTypes = new Set(["rate-limit", "broken-access", "sqli", "headers", "cors", "hsts", "discovery", "xss", "error-leak", "jwt", "cookie", "fingerprint"]);
+  const allowedSev = new Set(["CRITICAL", "HIGH", "MEDIUM", "LOW"]);
+  const findings = (body.findings as Record<string, unknown>[]).slice(0, 50).map((f, i) => ({
+    ref: typeof f.ref === "string" ? f.ref.slice(0, 40) : `local-${i}`,
+    type: allowedTypes.has(String(f.type)) ? (f.type as string) : "headers",
+    severity: allowedSev.has(String(f.severity).toUpperCase()) ? (String(f.severity).toUpperCase() as "CRITICAL" | "HIGH" | "MEDIUM" | "LOW") : ("MEDIUM" as const),
+    title: typeof f.title === "string" ? f.title.slice(0, 300) : "Finding reported by SDK local mode",
+    method: typeof f.method === "string" ? f.method.slice(0, 10).toUpperCase() : "GET",
+    endpoint: typeof f.endpoint === "string" ? f.endpoint.slice(0, 500) : "/",
+    evidence: (f.evidence && typeof f.evidence === "object" ? f.evidence : { statusCodes: [] }) as never,
+    middlewares: Array.isArray(f.middlewares) ? (f.middlewares as unknown[]).map(String).slice(0, 10) : [],
+  }));
+  const passedChecks = Array.isArray(body.passedChecks) ? (body.passedChecks as unknown[]).map(String).slice(0, 100) : [];
+  const checksRun = typeof body.checksRun === "number" ? Math.min(10000, Math.max(0, Math.floor(body.checksRun))) : findings.length;
+  const routes = Array.isArray(body.routes) ? (body.routes as { method?: unknown; path?: unknown; middlewares?: unknown }[]).slice(0, 500).map((r) => ({
+    method: typeof r.method === "string" ? r.method.toUpperCase().slice(0, 10) : "GET",
+    path: typeof r.path === "string" ? r.path.slice(0, 500) : "/",
+    middlewares: Array.isArray(r.middlewares) ? (r.middlewares as unknown[]).map(String).slice(0, 10) : [],
+  })) : [];
+
+  setKeyStatus(row.id, "SCANNING");
+  const scan: ScanState = { keyId: row.id, status: "SCANNING", steps: freshSteps(), logs: [], report: null };
+  scans.set(row.id, scan);
+  void (async () => {
+    const log = logOf(scan);
+    try {
+      setStep(scan, "handshake"); completeStep(scan, "handshake", "local-mode results accepted");
+      setStep(scan, "mapping"); completeStep(scan, "mapping", `${routes.length} routes (from SDK)`);
+      setStep(scan, "auth_probe"); completeStep(scan, "auth_probe", "ran locally in SDK");
+      setStep(scan, "access_probe"); completeStep(scan, "access_probe", "ran locally in SDK");
+      setStep(scan, "injection_probe"); completeStep(scan, "injection_probe", "ran locally in SDK");
+      if (Array.isArray(body.logs)) for (const l of (body.logs as unknown[]).slice(-30)) log("info", String(l).slice(0, 500));
+      setStep(scan, "ai_synthesis");
+      log("info", `local mode: received ${findings.length} finding(s) from SDK — running AI analysis (target was never contacted by this server)`);
+      const ai = await analyzeWithAI(findings as never[]);
+      const report: ScanReportData = {
+        id: newId(), auditKeyId: row.id, targetUrl: body.baseUrl as string,
+        securityScore: ai.securityScore, discoveredEndpoints: routes,
+        vulnerabilities: ai.vulnerabilities, executiveSummary: ai.executiveSummary,
+        attackChain: ai.attackChain, remediationOrder: ai.remediationOrder,
+        passedChecks, checksRun, aiProvider: `${ai.aiProvider} · probes ran in SDK Local Mode`,
+        createdAt: new Date().toISOString(),
+      };
+      saveReport(report);
+      setKeyStatus(row.id, "EXPIRED", new Date().toISOString());
+      scan.status = "EXPIRED";
+      scan.report = report;
+      completeStep(scan, "ai_synthesis", `${ai.vulnerabilities.length} finding(s) with patches`);
+      setStep(scan, "completed");
+      completeStep(scan, "completed", `score ${ai.securityScore}/100 · key burned`);
+      log("crit", "report sealed from local-mode results · key burned");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      scan.error = msg;
+      scan.status = "READY";
+      setKeyStatus(row.id, "READY");
+      log("crit", `local-results analysis failed: ${msg}`);
+    }
+  })();
+  return res.status(202).json({ scanId: row.id, keyId: row.id, status: "SCANNING" as KeyStatus });
+});
+
 app.get("/api/scans/:keyId/status", (req, res) => {
   const keyId = req.params.keyId;
   const row = getKeyById(keyId);
   if (!row) return res.status(404).json({ error: "Key not found" });
+  // Ownership isolation: owned keys are only visible to their owner.
+  // Legacy pre-auth keys (user_id NULL) stay visible to any signed-in user.
+  if (row.userId && getBearerUserId(req) !== row.userId) {
+    return res.status(403).json({ error: "Forbidden: this scan belongs to another user" });
+  }
   const live = scans.get(keyId);
   const report = getReportByKeyId(keyId);
   if (live) {
@@ -218,6 +380,10 @@ app.get("/api/scans/:keyId/status", (req, res) => {
 
 app.get("/api/reports/:reportId", (req, res) => {
   // reportId may be a report id or a key id (frontend routes use keyId)
+  const key = getKeyById(req.params.reportId);
+  if (key?.userId && getBearerUserId(req) !== key.userId) {
+    return res.status(403).json({ error: "Forbidden: this report belongs to another user" });
+  }
   const byKey = getReportByKeyId(req.params.reportId);
   if (byKey) return res.json({ report: byKey });
   return res.status(404).json({ error: "Report not found" });
@@ -278,14 +444,14 @@ async function runPassiveScanForKey(keyId: string, targetUrl: string): Promise<v
  * makes exactly one GET request, scores response headers/cookies only.
  * No brute-force, injection or access-control probes are ever sent here.
  */
-app.post("/api/scans/passive", (req, res) => {
+app.post("/api/scans/passive", requireAuth, (req: AuthenticatedRequest, res) => {
   const targetUrl = typeof req.body?.targetUrl === "string" ? req.body.targetUrl.trim() : "";
   let parsed: URL;
   try { parsed = new URL(targetUrl); } catch { return res.status(400).json({ error: "Invalid targetUrl" }); }
   if (!["http:", "https:"].includes(parsed.protocol)) return res.status(400).json({ error: "Only http/https URLs are supported" });
   const projectName = typeof req.body?.projectName === "string" && req.body.projectName.trim()
     ? req.body.projectName : `${parsed.hostname} (passive audit)`;
-  const { auditKey: row, secret } = generateAuditKey(projectName);
+  const { auditKey: row, secret } = generateAuditKey(projectName, req.userId ?? null);
   setKeyStatus(row.id, "SCANNING");
   scans.set(row.id, { keyId: row.id, status: "SCANNING", steps: freshSteps(), logs: [], report: null });
   void runPassiveScanForKey(row.id, parsed.toString());
@@ -297,10 +463,10 @@ app.post("/api/scans/passive", (req, res) => {
  * attached, and let the real handshake + scanner run. The demo child is killed
  * automatically when its scan completes.
  */
-app.post("/api/demo/run-scan", async (req, res) => {
+app.post("/api/demo/run-scan", requireAuth, async (req: AuthenticatedRequest, res) => {
   const projectName = typeof req.body?.projectName === "string" && req.body.projectName.trim()
     ? req.body.projectName : "demo-vulnerable-app";
-  const { auditKey: row, secret } = generateAuditKey(projectName);
+  const { auditKey: row, secret } = generateAuditKey(projectName, req.userId ?? null);
   const port = await findFreePort(Math.max(4200, PORT + 100));
   const here = dirname(fileURLToPath(import.meta.url));
   const root = join(here, "..", "..");
@@ -335,6 +501,47 @@ app.post("/api/demo/run-scan", async (req, res) => {
     baseUrl: `http://127.0.0.1:${port}`, demoPort: port, status: "SCANNING" as KeyStatus,
     note: "Demo app is starting; its SDK will handshake in ~2s, then the real scanner probes it. Poll /api/scans/:keyId/status.",
   });
+});
+
+/**
+ * Payment webhook (Lemon Squeezy / Paddle / generic HMAC providers).
+ * On a completed payment, mints READY one-time keys for the buyer.
+ * Signature: hex HMAC-SHA256 of the RAW body with PAYMENTS_WEBHOOK_SECRET,
+ * sent as `x-webhook-signature: sha256=<hex>` (bare hex also accepted).
+ * Idempotent via provider event id (header x-webhook-id or body.id).
+ */
+app.post("/api/webhooks/payments", (req: AuthenticatedRequest, res) => {
+  const secret = process.env.PAYMENTS_WEBHOOK_SECRET || "";
+  const raw: Buffer = (req as AuthenticatedRequest & { rawBody?: Buffer }).rawBody ?? Buffer.from(JSON.stringify(req.body ?? {}));
+  if (!secret) {
+    if (process.env.NODE_ENV === "production") return res.status(503).json({ error: "Payments webhook secret is not configured" });
+    console.warn("[webhook] PAYMENTS_WEBHOOK_SECRET unset — accepting unsigned webhook (dev only)");
+  } else {
+    const given = (req.header("x-webhook-signature") || "").replace(/^sha256=/, "");
+    const expected = createHmac("sha256", secret).update(raw).digest("hex");
+    const a = Buffer.from(given), b = Buffer.from(expected);
+    if (!given || a.length !== b.length || !timingSafeEqual(a, b)) {
+      return res.status(401).json({ error: "Invalid webhook signature" });
+    }
+  }
+  const body = (req.body ?? {}) as Record<string, any>;
+  const eventId = String(req.header("x-webhook-id") || body.id || body.event_id || body.eventId || createHmac("sha256", raw.toString()).digest("hex").slice(0, 32));
+  if (!claimPaymentEvent(eventId, body)) {
+    return res.json({ received: true, duplicate: true });
+  }
+  const countRaw = Number(body.quantity ?? body.credits ?? body.count ?? (String(body.plan ?? "").toLowerCase().includes("team") ? 5 : 1));
+  const count = Math.min(10, Math.max(1, Number.isFinite(countRaw) ? Math.floor(countRaw) : 1));
+  const email = typeof (body.email || body.customerEmail || body.metadata?.email) === "string" ? String(body.email || body.customerEmail || body.metadata.email).toLowerCase() : null;
+  let userId: string | null = typeof (body.userId || body.metadata?.userId) === "string" ? String(body.userId || body.metadata.userId) : null;
+  if (!userId && email) userId = getUserByEmail(email)?.id ?? null;
+  const projectName = typeof body.projectName === "string" && body.projectName.trim() ? body.projectName : "paid-scan";
+  const keyIds: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const { auditKey } = generateAuditKey(projectName, userId);
+    keyIds.push(auditKey.id);
+  }
+  console.log(`[webhook] payment ${(eventId).slice(0, 12)}… → minted ${count} READY key(s) for user ${userId ?? email ?? "unassigned"}`);
+  return res.status(201).json({ received: true, keysCreated: count, keyIds });
 });
 
 // Single-service production mode (e.g. Render): serve the built frontend
