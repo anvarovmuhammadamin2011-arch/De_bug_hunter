@@ -82,6 +82,10 @@ CREATE TABLE IF NOT EXISTS users (
   name TEXT,
   password_hash TEXT NOT NULL,
   tos_accepted INTEGER NOT NULL DEFAULT 0,
+  oauth_provider TEXT,
+  oauth_id TEXT,
+  github_access_token_enc TEXT,
+  ci_token_hash TEXT,
   created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS payment_events (
@@ -125,6 +129,10 @@ CREATE TABLE IF NOT EXISTS audit_reports (
   await addIfMissing("audit_keys", "key_hint", "TEXT");
   await addIfMissing("audit_keys", "user_id", "TEXT");
   await addIfMissing("audit_keys", "verify_of", "TEXT");
+  await addIfMissing("users", "oauth_provider", "TEXT");
+  await addIfMissing("users", "oauth_id", "TEXT");
+  await addIfMissing("users", "github_access_token_enc", "TEXT");
+  await addIfMissing("users", "ci_token_hash", "TEXT");
   await addIfMissing("audit_reports", "executive_summary", "TEXT");
   await addIfMissing("audit_reports", "attack_chain", "TEXT");
   await addIfMissing("audit_reports", "remediation_order", "TEXT");
@@ -325,12 +333,19 @@ export async function getReportByKeyId(keyId: string): Promise<ScanReportData | 
 }
 
 /* ------------------------------- users ------------------------------- */
-export interface UserRow { id: string; email: string; name: string | null; passwordHash: string; tosAccepted: boolean; createdAt: string }
+export interface UserRow {
+  id: string; email: string; name: string | null; passwordHash: string; tosAccepted: boolean; createdAt: string;
+  oauthProvider: string | null; oauthId: string | null; githubAccessTokenEnc: string | null; ciTokenHash: string | null;
+}
 
 function rowToUser(r: Row): UserRow {
   return {
     id: r.id as string, email: r.email as string, name: (r.name as string | null) ?? null,
     passwordHash: r.password_hash as string, tosAccepted: Boolean(r.tos_accepted), createdAt: r.created_at as string,
+    oauthProvider: (r.oauth_provider as string | null) ?? null,
+    oauthId: (r.oauth_id as string | null) ?? null,
+    githubAccessTokenEnc: (r.github_access_token_enc as string | null) ?? null,
+    ciTokenHash: (r.ci_token_hash as string | null) ?? null,
   };
 }
 
@@ -341,7 +356,32 @@ export async function createUser(email: string, name: string | null, passwordHas
     "INSERT INTO users (id, email, name, password_hash, tos_accepted, created_at) VALUES (?, ?, ?, ?, ?, ?)",
     [id, email.toLowerCase(), name, passwordHash, tosAccepted ? 1 : 0, createdAt],
   );
-  return { id, email: email.toLowerCase(), name, passwordHash, tosAccepted, createdAt };
+  return { id, email: email.toLowerCase(), name, passwordHash, tosAccepted, createdAt, oauthProvider: null, oauthId: null, githubAccessTokenEnc: null, ciTokenHash: null };
+}
+
+export async function updateUserOAuth(id: string, provider: string, oauthId: string, githubAccessTokenEnc: string | null): Promise<void> {
+  await driver.run(
+    "UPDATE users SET oauth_provider = ?, oauth_id = ?, github_access_token_enc = COALESCE(?, github_access_token_enc) WHERE id = ?",
+    [provider, oauthId, githubAccessTokenEnc, id],
+  );
+}
+
+export async function setUserCiTokenHash(id: string, hash: string | null): Promise<void> {
+  await driver.run("UPDATE users SET ci_token_hash = ? WHERE id = ?", [hash, id]);
+}
+
+export async function getUserByCiTokenHash(hash: string): Promise<UserRow | null> {
+  const r = await driver.get("SELECT * FROM users WHERE ci_token_hash = ?", [hash]);
+  return r ? rowToUser(r) : null;
+}
+
+/** Strictly one free trial key per account (ab-use guard). */
+export async function mintTrialKeyIfNone(userId: string): Promise<{ auditKey: AuditKeyRow; secret: string } | null> {
+  const existing = await driver.get(
+    "SELECT id FROM audit_keys WHERE user_id = ? AND project_name LIKE 'Free Trial%' LIMIT 1", [userId],
+  );
+  if (existing) return null;
+  return generateAuditKey("Free Trial Audit", userId);
 }
 
 export async function getUserByEmail(email: string): Promise<UserRow | null> {

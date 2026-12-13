@@ -1,6 +1,6 @@
-import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
-import { getOrCreateCiUser, getUserById, type UserRow } from "./db.js";
+import { getOrCreateCiUser, getUserByCiTokenHash, getUserById, hashKey, type UserRow } from "./db.js";
 
 /**
  * Passwords: scrypt (node:crypto, no native deps).
@@ -20,6 +20,29 @@ export function hashPassword(password: string): string {
   const salt = randomBytes(16).toString("hex");
   const hash = scryptSync(password, salt, 64).toString("hex");
   return `scrypt:${salt}:${hash}`;
+}
+
+/** AES-256-GCM secret encryption keyed by AUTH_SECRET (for stored OAuth tokens). */
+const ENCRYPTION_KEY = createHash("sha256").update(AUTH_SECRET).digest();
+
+export function encryptSecret(plain: string): string {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", ENCRYPTION_KEY, iv);
+  const enc = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `gcm:${iv.toString("base64")}:${tag.toString("base64")}:${enc.toString("base64")}`;
+}
+
+export function decryptSecret(stored: string | null): string | null {
+  if (!stored?.startsWith("gcm:")) return null;
+  try {
+    const [, ivB64, tagB64, dataB64] = stored.split(":");
+    const decipher = createDecipheriv("aes-256-gcm", ENCRYPTION_KEY, Buffer.from(ivB64, "base64"));
+    decipher.setAuthTag(Buffer.from(tagB64, "base64"));
+    return Buffer.concat([decipher.update(Buffer.from(dataB64, "base64")), decipher.final()]).toString("utf8");
+  } catch {
+    return null;
+  }
 }
 
 export function verifyPassword(password: string, stored: string): boolean {
@@ -74,6 +97,11 @@ export async function getBearerUserId(req: Request): Promise<string | null> {
   const ciToken = process.env.DEBUGHUNTER_CI_TOKEN || "";
   if (ciToken && req.header("x-debughunter-token") === ciToken) {
     return (await getOrCreateCiUser()).id;
+  }
+  // Personal CI token: `Authorization: Bearer dhci_…` generated in dashboard settings.
+  if (token.startsWith("dhci_")) {
+    const user = await getUserByCiTokenHash(hashKey(token));
+    if (user) return user.id;
   }
   return null;
 }

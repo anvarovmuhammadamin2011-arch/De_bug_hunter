@@ -2,18 +2,18 @@ import cors from "cors";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
-import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { analyzeWithAI } from "./ai.js";
 import {
   claimPaymentEvent, createUser, deleteKeyForUser, deleteKeyInternal, generateAuditKey, getKeyById, getKeyBySecret, getKeyByVerifyOf,
-  getReportByKeyId, getUserByEmail, initDb, listKeysForUser,
-  maskHint, maskKey, newId, saveReport, setKeyStatus,
+  getReportByKeyId, getUserByEmail, getUserById, hashKey, initDb, listKeysForUser, mintTrialKeyIfNone,
+  maskHint, maskKey, newId, saveReport, setKeyStatus, setUserCiTokenHash, updateUserOAuth,
 } from "./db.js";
 import { crawlTarget } from "./crawler.js";
 import { assertPublicTarget } from "./ssrf.js";
-import { exchangeOAuthCode, getBearerUserId, hashPassword, oauthConfigured, oauthStartUrl, requireAuth, signToken, verifyPassword, type AuthenticatedRequest, type OAuthProvider } from "./auth.js";
+import { decryptSecret, encryptSecret, exchangeOAuthCode, getBearerUserId, hashPassword, oauthConfigured, oauthStartUrl, requireAuth, signToken, verifyPassword, type AuthenticatedRequest, type OAuthProvider } from "./auth.js";
 import { passiveHeaderAudit } from "./passive.js";
 import { runScanner } from "./scanner.js";
 import { envAllowsPrivateTargets } from "./ssrf.js";
@@ -226,12 +226,12 @@ app.post("/api/auth/register", rateLimit(10), async (req, res) => {
   if (req.body?.acceptTerms !== true) return res.status(400).json({ error: "You must accept the Terms (confirm you only scan systems you own or have written permission to test)" });
   if (await getUserByEmail(email)) return res.status(409).json({ error: "An account with this email already exists — sign in instead" });
   const user = await createUser(email, name, hashPassword(password), true);
-  // Free trial: every new account gets one READY one-time key to try a real audit.
-  const trial = await generateAuditKey("trial-scan (free)", user.id);
+  // Free trial: exactly ONE trial key per account (abuse-guarded).
+  const trial = await mintTrialKeyIfNone(user.id);
   return res.status(201).json({
     token: signToken(user),
     user: { id: user.id, email: user.email, name: user.name },
-    trialKey: { id: trial.auditKey.id, key: trial.secret, keyMasked: maskKey(trial.secret) },
+    ...(trial ? { trialKey: { id: trial.auditKey.id, key: trial.secret, keyMasked: maskKey(trial.secret) } } : {}),
   });
 });
 
@@ -245,46 +245,111 @@ app.post("/api/auth/login", rateLimit(10), async (req, res) => {
 
 /* OAuth (GitHub / Google) — active only when client id+secret env vars are set. */
 const oauthStates = new Map<string, number>();
-app.get("/api/auth/oauth/:provider/start", (req, res) => {
-  const provider = String(req.params.provider) as OAuthProvider;
-  if (provider !== "github" && provider !== "google") return res.status(404).json({ error: "Unknown provider" });
-  if (!oauthConfigured(provider)) return res.status(503).json({ error: `OAuth is not configured — set ${provider === "github" ? "GITHUB_CLIENT_ID/GITHUB_CLIENT_SECRET" : "GOOGLE_CLIENT_ID/GOOGLE_CLIENT_SECRET"} on the server` });
-  const state = randomUUID();
-  oauthStates.set(state, Date.now() + 10 * 60 * 1000);
-  const redirectUri = `${req.protocol}://${req.get("host")}/api/auth/oauth/${provider}/callback`;
-  return res.redirect(oauthStartUrl(provider, redirectUri, state));
-});
+function oauthStartHandler(provider: OAuthProvider) {
+  return (req: AuthenticatedRequest, res: Response) => {
+    if (!oauthConfigured(provider)) return res.status(503).json({ error: `OAuth is not configured — set ${provider === "github" ? "GITHUB_CLIENT_ID/GITHUB_CLIENT_SECRET" : "GOOGLE_CLIENT_ID/GOOGLE_CLIENT_SECRET"} on the server` });
+    const state = randomUUID();
+    oauthStates.set(state, Date.now() + 10 * 60 * 1000);
+    // Canonical callback URL (register THIS in the OAuth app settings):
+    const redirectUri = `${req.protocol}://${req.get("host")}/api/auth/${provider}/callback`;
+    return res.redirect(oauthStartUrl(provider, redirectUri, state));
+  };
+}
 
-app.get("/api/auth/oauth/:provider/callback", async (req, res) => {
-  const provider = String(req.params.provider) as OAuthProvider;
-  const frontendBase = process.env.FRONTEND_ORIGIN || `${req.protocol}://${req.get("host")}`;
-  const fail = (msg: string) => res.redirect(`${frontendBase}/login?error=${encodeURIComponent(msg)}`);
-  if (provider !== "github" && provider !== "google") return fail("Unknown OAuth provider");
-  if (!oauthConfigured(provider)) return fail("OAuth is not configured on this server yet");
-  const code = typeof req.query.code === "string" ? req.query.code : "";
-  const state = typeof req.query.state === "string" ? req.query.state : "";
-  const expires = oauthStates.get(state);
-  oauthStates.delete(state);
-  if (!code || !expires || expires < Date.now()) return fail("OAuth state expired — please try signing in again");
-  try {
-    const redirectUri = `${req.protocol}://${req.get("host")}/api/auth/oauth/${provider}/callback`;
-    const identity = await exchangeOAuthCode(provider, code, redirectUri);
-    let user = await getUserByEmail(identity.email);
-    if (!user) {
-      user = await createUser(identity.email, identity.name, hashPassword(randomUUID() + randomUUID()), true);
+function oauthCallbackHandler(provider: OAuthProvider) {
+  return async (req: AuthenticatedRequest, res: Response) => {
+    const frontendBase = process.env.FRONTEND_ORIGIN || `${req.protocol}://${req.get("host")}`;
+    const fail = (msg: string) => res.redirect(`${frontendBase}/login?error=${encodeURIComponent(msg)}`);
+    if (!oauthConfigured(provider)) return fail("OAuth is not configured on this server yet");
+    const code = typeof req.query.code === "string" ? req.query.code : "";
+    const state = typeof req.query.state === "string" ? req.query.state : "";
+    const expires = oauthStates.get(state);
+    oauthStates.delete(state);
+    if (!code || !expires || expires < Date.now()) return fail("OAuth state expired — please try signing in again");
+    try {
+      const redirectUri = `${req.protocol}://${req.get("host")}/api/auth/${provider}/callback`;
+      const identity = await exchangeOAuthCode(provider, code, redirectUri);
+      let user = await getUserByEmail(identity.email);
+      const isNewUser = !user;
+      if (!user) {
+        user = await createUser(identity.email, identity.name, hashPassword(randomUUID() + randomUUID()), true);
+      }
+      // Persist provider identity; store the GitHub access token ENCRYPTED so
+      // "Create Fix PR" works later without re-pasting a PAT.
+      await updateUserOAuth(
+        user.id, provider, identity.providerUserId,
+        provider === "github" && identity.accessToken ? encryptSecret(identity.accessToken) : null,
+      );
+      if (isNewUser) await mintTrialKeyIfNone(user.id);
+      const params = new URLSearchParams({ token: signToken(user) });
+      if (provider === "github" && identity.accessToken) params.set("gh_token", identity.accessToken);
+      return res.redirect(`${frontendBase}/dashboard?${params.toString()}`);
+    } catch (e) {
+      console.error("[oauth]", provider, e instanceof Error ? e.message : e);
+      return fail("OAuth sign-in failed — please try again");
     }
-    const params = new URLSearchParams({ token: signToken(user) });
-    if (provider === "github" && identity.accessToken) params.set("gh_token", identity.accessToken);
-    return res.redirect(`${frontendBase}/login?${params.toString()}`);
-  } catch (e) {
-    console.error("[oauth]", provider, e instanceof Error ? e.message : e);
-    return fail("OAuth sign-in failed — please try again");
-  }
+  };
+}
+
+// Canonical routes (register these callback URLs in the OAuth apps):
+//   https://<your-domain>/api/auth/github/callback
+//   https://<your-domain>/api/auth/google/callback
+app.get("/api/auth/github", oauthStartHandler("github"));
+app.get("/api/auth/google", oauthStartHandler("google"));
+app.get("/api/auth/github/callback", oauthCallbackHandler("github"));
+app.get("/api/auth/google/callback", oauthCallbackHandler("google"));
+// Legacy aliases kept working:
+app.get("/api/auth/oauth/:provider/start", (req, res) => {
+  const p = String(req.params.provider);
+  if (p !== "github" && p !== "google") return res.status(404).json({ error: "Unknown provider" });
+  return oauthStartHandler(p)(req as AuthenticatedRequest, res);
+});
+app.get("/api/auth/oauth/:provider/callback", (req, res) => {
+  const p = String(req.params.provider);
+  if (p !== "github" && p !== "google") return res.status(404).json({ error: "Unknown provider" });
+  return oauthCallbackHandler(p)(req as AuthenticatedRequest, res);
 });
 
 app.get("/api/auth/me", requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = await getUserByEmail(req.userEmail ?? "");
-  return res.json({ user: user ? { id: user.id, email: user.email, name: user.name } : null });
+  return res.json({ user: user ? { id: user.id, email: user.email, name: user.name, githubConnected: Boolean(user.githubAccessTokenEnc), ciTokenSet: Boolean(user.ciTokenHash) } : null });
+});
+
+/* --------------------------- CI integration --------------------------- */
+/** Generate (or rotate) the caller's personal CI token. Plaintext shown ONCE; only its hash is stored. */
+app.post("/api/ci/token", requireAuth, async (req: AuthenticatedRequest, res) => {
+  const token = `dhci_${randomBytes(24).toString("hex")}`;
+  await setUserCiTokenHash(req.userId ?? "", hashKey(token));
+  return res.status(201).json({ token, note: "Store as a CI secret (DEBUGHUNTER_CI_TOKEN). It acts as Authorization: Bearer <token> or x-debughunter-token." });
+});
+
+app.delete("/api/ci/token", requireAuth, async (req: AuthenticatedRequest, res) => {
+  await setUserCiTokenHash(req.userId ?? "", null);
+  return res.json({ revoked: true });
+});
+
+/**
+ * CI entry point: mint a READY key (SDK-in-CI mode) or start an external
+ * scan of `targetUrl` (poll GET /api/scans/:keyId/status with the same token).
+ * Auth: user JWT, personal CI token (Authorization: Bearer dhci_…), or the
+ * machine token header x-debughunter-token — all via requireAuth.
+ */
+app.post("/api/ci/scan", requireAuth, rateLimit(20), async (req: AuthenticatedRequest, res) => {
+  const projectName = typeof req.body?.projectName === "string" && req.body.projectName.trim() ? req.body.projectName : "ci-scan";
+  const targetUrl = typeof req.body?.targetUrl === "string" ? req.body.targetUrl.trim() : "";
+  if (targetUrl) {
+    let parsed: URL;
+    try { parsed = new URL(targetUrl); } catch { return res.status(400).json({ error: "Invalid targetUrl" }); }
+    try { await assertPublicTarget(parsed.toString(), envAllowsPrivateTargets()); }
+    catch (e) { return res.status(403).json({ error: e instanceof Error ? e.message : "Target blocked by SSRF guard" }); }
+    const { auditKey: row, secret } = await generateAuditKey(projectName, req.userId ?? null);
+    await setKeyStatus(row.id, "SCANNING");
+    scans.set(row.id, { keyId: row.id, status: "SCANNING", steps: freshSteps(), logs: [], report: null });
+    void withScanSlot(scans.get(row.id), () => runExternalScan(row.id, parsed.toString(), {}));
+    return res.status(202).json({ keyId: row.id, key: secret, statusUrl: `/api/scans/${row.id}/status` });
+  }
+  const { auditKey: row, secret } = await generateAuditKey(projectName, req.userId ?? null);
+  return res.status(201).json({ keyId: row.id, key: secret, status: row.status, note: "Start your app with this key via the SDK; poll statusUrl with your CI token." });
 });
 
 /* ------------------------------- keys ------------------------------- */
@@ -557,8 +622,14 @@ app.get("/api/badge/:keyId.svg", async (req, res) => {
  * Body: { repo: "owner/name", baseBranch?, title?, files: [{path, content}] }
  */
 app.post("/api/github/pr", requireAuth, rateLimit(10), async (req: AuthenticatedRequest, res) => {
-  const token = req.header("x-github-token") || "";
-  if (!token) return res.status(400).json({ error: "Missing x-github-token header (fine-grained GitHub PAT with contents+pull-requests write)" });
+  // Manual PAT header wins; otherwise fall back to the encrypted token
+  // stored when the user signed in with GitHub OAuth.
+  let token = req.header("x-github-token") || "";
+  if (!token && req.userId) {
+    const me = await getUserById(req.userId);
+    token = decryptSecret(me?.githubAccessTokenEnc ?? null) ?? "";
+  }
+  if (!token) return res.status(400).json({ error: "No GitHub token available — connect GitHub via OAuth (Continue with GitHub) or paste a fine-grained PAT (contents + pull-requests write)" });
   const body = (req.body ?? {}) as { repo?: unknown; baseBranch?: unknown; title?: unknown; files?: unknown };
   const repo = typeof body.repo === "string" ? body.repo.trim() : "";
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return res.status(400).json({ error: "repo must look like owner/name" });
@@ -787,7 +858,7 @@ app.post("/api/webhooks/payments", async (req: AuthenticatedRequest, res) => {
     if (process.env.NODE_ENV === "production") return res.status(503).json({ error: "Payments webhook secret is not configured" });
     console.warn("[webhook] PAYMENTS_WEBHOOK_SECRET unset — accepting unsigned webhook (dev only)");
   } else {
-    const given = (req.header("x-webhook-signature") || "").replace(/^sha256=/, "");
+    const given = (req.header("x-webhook-signature") || req.header("x-signature") || "").replace(/^sha256=/, "");
     const expected = createHmac("sha256", secret).update(raw).digest("hex");
     const a = Buffer.from(given), b = Buffer.from(expected);
     if (!given || a.length !== b.length || !timingSafeEqual(a, b)) {
@@ -805,7 +876,10 @@ app.post("/api/webhooks/payments", async (req: AuthenticatedRequest, res) => {
     return res.json({ received: true, duplicate: true });
   }
   const attrs = (data.attributes ?? {}) as Record<string, any>;
-  const countRaw = Number(body.quantity ?? attrs.quantity ?? custom.quantity ?? body.credits ?? body.count ?? (String(body.plan ?? custom.plan ?? "").toLowerCase().includes("team") ? 5 : 1));
+  // Lemon Squeezy: quantity lives on first_order_item; Team Pack variant_name carries "team".
+  const variantName = String(attrs.first_order_item?.variant_name ?? attrs.variant_name ?? custom.variant_name ?? body.plan ?? custom.plan ?? "");
+  // Team Pack variant wins over per-item quantity (its quantity is 1 license = 5 audit keys).
+  const countRaw = Number(variantName.toLowerCase().includes("team") ? 5 : (body.quantity ?? attrs.first_order_item?.quantity ?? attrs.quantity ?? custom.quantity ?? body.credits ?? body.count ?? 1));
   const count = Math.min(10, Math.max(1, Number.isFinite(countRaw) ? Math.floor(countRaw) : 1));
   const emailRaw = body.email || body.customerEmail || custom.email || attrs.user_email || data.customer_email || data.email;
   const email = typeof emailRaw === "string" ? emailRaw.toLowerCase() : null;

@@ -97,7 +97,7 @@ export function setToken(token: string | null): void {
   } catch { /* private mode */ }
 }
 
-export interface AuthUser { id: string; email: string; name: string | null }
+export interface AuthUser { id: string; email: string; name: string | null; githubConnected?: boolean; ciTokenSet?: boolean }
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const headers: Record<string, string> = { "content-type": "application/json" };
@@ -123,6 +123,8 @@ export const api = {
   login: (email: string, password: string) =>
     req<{ token: string; user: AuthUser }>("/api/auth/login", { method: "POST", body: JSON.stringify({ email, password }) }),
   me: () => req<{ user: AuthUser | null }>("/api/auth/me"),
+  generateCiToken: () => req<{ token: string }>("/api/ci/token", { method: "POST", body: "{}" }),
+  revokeCiToken: () => req<{ revoked: boolean }>("/api/ci/token", { method: "DELETE" }),
   deleteKey: (keyId: string) => req<{ deleted: boolean }>(`/api/keys/${encodeURIComponent(keyId)}`, { method: "DELETE" }),
   generateKey: (projectName: string) =>
     req<GeneratedKey>("/api/keys/generate", { method: "POST", body: JSON.stringify({ projectName }) }),

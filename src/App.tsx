@@ -81,7 +81,20 @@ const PLANS = [
   },
 ];
 
-function Landing({ go, goAnchor, toast, onSampleReport, user, onLogout }: { go: (p: string) => void; goAnchor: (id: string) => void; toast: (m: string) => void; onSampleReport: () => void; user?: { email: string } | null; onLogout?: () => void }) {
+const CHECKOUT_URLS: Record<string, string | undefined> = {
+  "Starter Scan": import.meta.env.VITE_CHECKOUT_STARTER_URL as string | undefined,
+  "Pro Deep Audit": import.meta.env.VITE_CHECKOUT_PRO_URL as string | undefined,
+  "Team Pack": import.meta.env.VITE_CHECKOUT_TEAM_URL as string | undefined,
+};
+
+function checkoutLink(base: string, user: { id?: string; email: string } | null | undefined): string {
+  const u = new URL(base);
+  if (user?.id) u.searchParams.set("checkout[custom][user_id]", user.id);
+  if (user?.email) u.searchParams.set("checkout[email]", user.email);
+  return u.toString();
+}
+
+function Landing({ go, goAnchor, toast, onSampleReport, user, onLogout }: { go: (p: string) => void; goAnchor: (id: string) => void; toast: (m: string) => void; onSampleReport: () => void; user?: { id?: string; email: string } | null; onLogout?: () => void }) {
   const [ti, setTi] = useState(0);
   useEffect(() => {
     const t = setInterval(() => setTi((v) => (v + 1) % CAPABILITY_TESTS.length), 3400);
@@ -245,7 +258,13 @@ function Landing({ go, goAnchor, toast, onSampleReport, user, onLogout }: { go: 
                   ))}
                 </ul>
                 <button
-                  onClick={() => { go("/dashboard"); toast(`${p.name} — mint your one-time key in the dashboard`); }}
+                  onClick={() => {
+                    const url = CHECKOUT_URLS[p.name];
+                    if (url) {
+                      if (!user) { go("/register"); toast("Create your account first — your user ID is attached to checkout"); return; }
+                      window.open(checkoutLink(url, user), "_blank", "noopener");
+                    } else { go("/dashboard"); toast(`${p.name} — mint your one-time key in the dashboard`); }
+                  }}
                   className={`mt-6 w-full inline-flex items-center justify-center gap-2 font-semibold text-sm px-4 py-3 rounded-xl transition-colors ${p.tag ? "bg-[#2563EB] hover:bg-[#1D4ED8] text-white" : "bg-white border border-[#E2E8F0] hover:border-[#2563EB] hover:text-[#2563EB]"}`}
                 >
                   {p.cta} <ArrowRight size={15} />
@@ -366,8 +385,8 @@ function AuthView({ initialMode, go, onAuth }: { initialMode: "login" | "registe
               ))}
             </div>
             <div className="mt-5 grid grid-cols-2 gap-2.5">
-              <a href={`${api.base}/api/auth/oauth/github/start`} className="inline-flex items-center justify-center gap-2 bg-[#0F172A] hover:bg-[#1E293B] text-white text-sm font-semibold px-4 py-3 rounded-xl transition-colors"><GitPullRequest size={16} /> Continue with GitHub</a>
-              <a href={`${api.base}/api/auth/oauth/google/start`} className="inline-flex items-center justify-center gap-2 bg-white border border-[#E2E8F0] hover:border-slate-300 text-[#0F172A] text-sm font-semibold px-4 py-3 rounded-xl transition-colors"><Globe size={16} className="text-[#2563EB]" /> Continue with Google</a>
+              <a href={`${api.base}/api/auth/github`} className="inline-flex items-center justify-center gap-2 bg-[#0F172A] hover:bg-[#1E293B] text-white text-sm font-semibold px-4 py-3 rounded-xl transition-colors"><GitPullRequest size={16} /> Continue with GitHub</a>
+              <a href={`${api.base}/api/auth/google`} className="inline-flex items-center justify-center gap-2 bg-white border border-[#E2E8F0] hover:border-slate-300 text-[#0F172A] text-sm font-semibold px-4 py-3 rounded-xl transition-colors"><Globe size={16} className="text-[#2563EB]" /> Continue with Google</a>
             </div>
             <div className="mt-4 flex items-center gap-3 text-[11px] font-bold tracking-widest text-[#94A3B8]"><span className="flex-1 h-px bg-[#E2E8F0]" />OR WITH EMAIL<span className="flex-1 h-px bg-[#E2E8F0]" /></div>
             <form onSubmit={submit} className="mt-4 space-y-4">
@@ -496,7 +515,7 @@ function AuditTable({ keys, onView, onDelete }: { keys: KeyListItem[]; onView: (
   );
 }
 
-function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: string) => void; user: { email: string } | null }) {
+function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: string) => void; user: { id?: string; email: string } | null }) {
   const [tab, setTab] = useState<"overview" | "history" | "billing">("overview");
   const [project, setProject] = useState("my-api");
   const [framework, setFramework] = useState("express");
@@ -509,6 +528,8 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
   const [busy, setBusy] = useState(false);
   const [passiveUrl, setPassiveUrl] = useState("https://kun.uz");
   const [externalUrl, setExternalUrl] = useState("https://juice-shop.herokuapp.com");
+  const [ciPlainToken, setCiPlainToken] = useState<string | null>(null);
+  const [ciBusy, setCiBusy] = useState(false);
   const termRef = useRef<HTMLDivElement>(null);
 
   // Auth guard: dashboard is private — only your own keys/reports are visible.
@@ -625,6 +646,22 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
     } finally { setBusy(false); }
   };
 
+  const genCiToken = async () => {
+    setCiBusy(true);
+    try {
+      const r = await api.generateCiToken();
+      setCiPlainToken(r.token);
+      toast("CI token generated — copy it into your GitHub Actions secret (shown once)");
+    } catch (e) { toast(e instanceof Error ? e.message : "CI token generation failed"); }
+    finally { setCiBusy(false); }
+  };
+  const revokeCiToken = async () => {
+    setCiBusy(true);
+    try { await api.revokeCiToken(); setCiPlainToken(null); toast("CI token revoked"); }
+    catch (e) { toast(e instanceof Error ? e.message : "Revoke failed"); }
+    finally { setCiBusy(false); }
+  };
+
   const viewKey = (k: KeyListItem) => {
     if (k.reportId || k.status === "EXPIRED") { go(`/report/${k.id}`); return; }
     setActiveKeyId(k.id);
@@ -720,6 +757,42 @@ x-webhook-signature: sha256=&lt;hmac-sha256(PAYMENTS_WEBHOOK_SECRET, rawBody)&gt
 x-webhook-id: evt_… (idempotent)
 {"{"} "id":"evt_…", "userId":"…", "quantity":1, "projectName":"pro-scan" {"}"}</div>
                   <p className="mt-2 text-[11px] text-[#94A3B8]">Server tomonda `PAYMENTS_WEBHOOK_SECRET` env’ini provider secretiga tenglab qo‘ying. Xalqaro sotuv üçün Lemon Squeezy/Paddle, O‘zbekiston uchun Payme/Click merchant webhooklari ham shu bitta endpointga moslanadi.</p>
+                </div>
+                <div className="mt-5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-sm font-bold flex items-center gap-2"><CreditCard size={15} className="text-[#2563EB]" /> Buy audit keys</div>
+                    <span className="text-xs font-semibold text-[#475569]">{keys.filter((k) => k.status === "READY").length} READY key(s) available</span>
+                  </div>
+                  <div className="mt-3 grid sm:grid-cols-3 gap-2.5">
+                    {PLANS.map((p) => {
+                      const url = CHECKOUT_URLS[p.name];
+                      return (
+                        <button key={p.name} onClick={() => {
+                          if (url) window.open(checkoutLink(url, user), "_blank", "noopener");
+                          else toast("Checkout not configured — set VITE_CHECKOUT_*_URL on the server");
+                        }} className={`inline-flex items-center justify-center gap-2 text-sm font-semibold px-4 py-3 rounded-xl transition-colors ${p.tag ? "bg-[#2563EB] hover:bg-[#1D4ED8] text-white" : "bg-white border border-[#E2E8F0] hover:border-[#2563EB] hover:text-[#2563EB]"}`}>
+                          {p.name} — ${p.price}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="mt-2 text-[11px] text-[#94A3B8]">Checkout URL’lar `VITE_CHECKOUT_STARTER_URL / _PRO_ / _TEAM_` env’laridan olinadi; tugma `user_id` va email’ni avtomatik biriktiradi — to‘lovdan keyin kalitlar shu yerga tushadi. <button onClick={() => void loadKeys()} className="font-semibold text-[#2563EB] underline">Refresh keys</button></p>
+                </div>
+                <div className="mt-5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
+                  <div className="text-sm font-bold flex items-center gap-2"><KeyRound size={15} className="text-[#2563EB]" /> CI/CD token (GitHub Actions)</div>
+                  <p className="mt-1 text-xs leading-relaxed text-[#475569]">Shaxsiy CI token yarating va repoingizdagi GitHub Actions secret’iga (`DEBUGHUNTER_CI_TOKEN`) qo‘ying. Workflow (Docs’dagi shablon) shu token bilan kalit mint qilib, auditni ishga tushiradi va CRITICAL bo‘lsa buildni to‘xtatadi.</p>
+                  {ciPlainToken ? (
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-[12px] font-semibold bg-white border border-emerald-200 rounded-lg px-2.5 py-1.5 break-all flex-1 min-w-[200px]">{ciPlainToken}</span>
+                      <CopyBtn text={ciPlainToken} label="Copy token" toast={toast} />
+                      <span className="text-[11px] text-red-500 font-semibold">Shown once — save it now</span>
+                    </div>
+                  ) : (
+                    <div className="mt-3 flex flex-wrap gap-2.5">
+                      <button disabled={ciBusy} onClick={() => void genCiToken()} className="inline-flex items-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-40 text-white text-sm font-semibold px-4 py-2.5 rounded-lg"><KeyRound size={14} /> Generate CI token</button>
+                      <button disabled={ciBusy} onClick={() => void revokeCiToken()} className="inline-flex items-center gap-2 bg-white border border-red-200 text-red-600 hover:bg-red-50 disabled:opacity-40 text-sm font-semibold px-4 py-2.5 rounded-lg">Revoke</button>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -911,7 +984,7 @@ function Report({ keyId, go, toast, user, onLogout }: { keyId: string; go: (p: s
   const [verifyScan, setVerifyScan] = useState<ScanStatus | null>(null);
   const [showPr, setShowPr] = useState(false);
   const [prRepo, setPrRepo] = useState("");
-  const [prToken, setPrToken] = useState("");
+  const [prToken, setPrToken] = useState(() => { try { return localStorage.getItem("dh_gh_token") ?? ""; } catch { return ""; } });
   const [prFiles, setPrFiles] = useState<{ path: string; content: string }[]>([]);
   const [prBusy, setPrBusy] = useState(false);
   const [prResult, setPrResult] = useState<string | null>(null);
@@ -1233,8 +1306,8 @@ function Report({ keyId, go, toast, user, onLogout }: { keyId: string; go: (p: s
                   <input value={prRepo} onChange={(e) => setPrRepo(e.target.value)} placeholder="yourname/your-app-repo" className="mt-1 w-full font-mono text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl px-3.5 py-2.5 outline-none focus:border-[#2563EB] focus:bg-white" />
                 </label>
                 <label className="block">
-                  <span className="text-xs font-bold">GITHUB TOKEN (fine-grained PAT: contents + pull-requests write)</span>
-                  <input type="password" value={prToken} onChange={(e) => setPrToken(e.target.value)} placeholder="github_pat_…" className="mt-1 w-full font-mono text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl px-3.5 py-2.5 outline-none focus:border-[#2563EB] focus:bg-white" />
+                  <span className="text-xs font-bold">GITHUB TOKEN (ixtiyoriy — GitHub bilan kirgan bo‘lsangiz bo‘sh qoldiring, saqlangan token ishlatiladi)</span>
+                  <input type="password" value={prToken} onChange={(e) => setPrToken(e.target.value)} placeholder="github_pat_… (or empty if connected via GitHub)" className="mt-1 w-full font-mono text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl px-3.5 py-2.5 outline-none focus:border-[#2563EB] focus:bg-white" />
                 </label>
                 <div className="space-y-3">
                   <div className="text-xs font-bold">FILES TO INCLUDE IN PR</div>
@@ -1249,7 +1322,7 @@ function Report({ keyId, go, toast, user, onLogout }: { keyId: string; go: (p: s
                 {prResult && <div className="rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm px-3.5 py-2.5">PR created: <a href={prResult} target="_blank" rel="noreferrer" className="font-semibold underline break-all">{prResult}</a></div>}
                 <div className="flex gap-2.5">
                   <button onClick={() => setShowPr(false)} className="flex-1 bg-white border border-[#E2E8F0] font-semibold text-sm px-4 py-3 rounded-xl hover:border-slate-300">Cancel</button>
-                  <button disabled={prBusy || !prRepo.trim() || !prToken.trim()} onClick={() => void submitPr()} className="flex-1 inline-flex items-center justify-center gap-2 bg-[#0F172A] hover:bg-[#1E293B] disabled:opacity-40 text-white font-semibold text-sm px-4 py-3 rounded-xl">
+                  <button disabled={prBusy || !prRepo.trim()} onClick={() => void submitPr()} className="flex-1 inline-flex items-center justify-center gap-2 bg-[#0F172A] hover:bg-[#1E293B] disabled:opacity-40 text-white font-semibold text-sm px-4 py-3 rounded-xl">
                     {prBusy ? <LoaderCircle size={15} className="animate-spin" /> : <GitPullRequest size={15} />} Create PR
                   </button>
                 </div>
@@ -1512,6 +1585,24 @@ export default function App() {
     window.history.pushState({}, "", "/");
     setRoute({ name: "landing" });
     window.scrollTo({ top: 0 });
+  }, []);
+
+  // OAuth landing (redirects to /dashboard?token=…&gh_token=…): adopt the session.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const tk = params.get("token");
+    if (!tk) return;
+    setToken(tk);
+    const gh = params.get("gh_token");
+    if (gh) { try { localStorage.setItem("dh_gh_token", gh); } catch { /* noop */ } }
+    void api.me().then((r) => {
+      if (r.user) {
+        setUser(r.user);
+        try { localStorage.setItem("dh_user", JSON.stringify(r.user)); } catch { /* noop */ }
+      }
+      window.history.replaceState({}, "", window.location.pathname);
+    }).catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
