@@ -180,6 +180,38 @@ function Landing({ go, goAnchor, toast, onSampleReport, user, onLogout }: { go: 
         </div>
       </section>
 
+      {/* Tutorial video — real recorded walkthrough */}
+      <section id="video" className="py-16 sm:py-20 border-t border-[#E2E8F0] scroll-mt-16">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6">
+          <SectionHeading eyebrow="Watch it work" title="From sign-up to AI security report in 40 seconds" sub="Real recording, no staging tricks: register (free trial key included), generate a one-time key, run a live scan against a deliberately vulnerable app, and open the AI report with copy-paste patches." />
+          <div className="mt-10 rounded-2xl border border-[#E2E8F0] overflow-hidden bg-[#0B1220] shadow-[0_24px_60px_-24px_rgba(15,23,42,0.35)]">
+            <video
+              className="w-full aspect-video bg-black"
+              controls
+              preload="metadata"
+              playsInline
+              poster="/videos/poster.jpg"
+              aria-label="DebugHunter AI — how it works (40 second real walkthrough)"
+            >
+              <source src="/videos/how-it-works.mp4" type="video/mp4" />
+              Your browser does not support the video tag. The same flow is described step-by-step in the How it Works section below.
+            </video>
+          </div>
+          <div className="mt-5 grid sm:grid-cols-3 gap-3 text-center text-sm">
+            {[
+              ["1 · Register", "Free trial key is issued automatically"],
+              ["2 · Generate + scan", "One-time key → live probes in seconds"],
+              ["3 · AI report", "Evidence, patches, key burns itself"],
+            ].map(([t, s]) => (
+              <div key={t} className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3">
+                <div className="font-bold text-[#0F172A]">{t}</div>
+                <div className="text-[#475569] mt-0.5">{s}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
       <section id="how" className="py-20 sm:py-24 border-t border-[#E2E8F0] bg-[#F8FAFC] scroll-mt-16">
         <div className="max-w-7xl mx-auto px-4 sm:px-6">
           <SectionHeading eyebrow="How it works" title="How One-Time Audit Works" sub="No permanent access. No long contracts. One key, one scan, one burned token — and a report your engineers can ship from." />
