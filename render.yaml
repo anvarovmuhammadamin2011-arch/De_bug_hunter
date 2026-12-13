@@ -1,0 +1,45 @@
+# Render Blueprint — DebugHunter AI (single web service: API + built frontend)
+# Create via Render Dashboard -> New -> Blueprint, pointing at this repo.
+# If you already created the service manually, these settings match it:
+#   Build: npm install --include=dev && npm run build
+#   Start: npm run server
+services:
+  - type: web
+    name: de-bug-hunter
+    runtime: node
+    branch: main
+    region: frankfurt
+    plan: free
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npm run server
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      # Secrets you must paste values for (from your local .env):
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: PAYMENTS_WEBHOOK_SECRET
+        sync: false
+      # Auto-generated strong secrets (Render creates values on first deploy):
+      - key: AUTH_SECRET
+        generateValue: true
+      - key: DEBUGHUNTER_CI_TOKEN
+        generateValue: true
+      # Optional Turso cloud DB (leave unset for local SQLite file):
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false
+      # Optional OAuth apps:
+      - key: GITHUB_CLIENT_ID
+        sync: false
+      - key: GITHUB_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      # IMPORTANT: never set DH_ALLOW_PRIVATE_TARGETS in production.
