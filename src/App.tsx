@@ -8,6 +8,7 @@ import {
 import { CAPABILITY_TESTS, DOC_TABS, severityStyles } from "./data";
 import { CodeBlock, CopyBtn, DiffBlock, Logo, ScoreGauge, SectionHeading, StatusPill, Toast, copyText } from "./components";
 import { api, formatDate, setToken, type GeneratedKey, type KeyListItem, type ScanStatus, type Severity } from "./api";
+import { getLang, setLang, t, type Lang } from "./i18n";
 
 /* ------------------------------ routing ------------------------------ */
 type Route = { name: "landing" | "dashboard" | "report" | "docs" | "auth"; id?: string; authMode?: "login" | "register" };
@@ -25,6 +26,12 @@ function parseRoute(): Route {
 /* ------------------------------ top nav ------------------------------ */
 function TopNav({ go, goAnchor, user, onLogout }: { go: (p: string) => void; goAnchor: (id: string) => void; toast: (m: string) => void; user?: { email: string } | null; onLogout?: () => void }) {
   const [open, setOpen] = useState(false);
+  const [langUi, setLangUi] = useState<Lang>(() => getLang());
+  useEffect(() => {
+    const onLang = () => setLangUi(getLang());
+    window.addEventListener("dh:lang", onLang);
+    return () => window.removeEventListener("dh:lang", onLang);
+  }, []);
   const linkCls = "text-sm font-medium text-[#475569] hover:text-[#0F172A] transition-colors";
   const goAndClose = (fn: () => void) => () => { fn(); setOpen(false); };
   return (
@@ -32,33 +39,38 @@ function TopNav({ go, goAnchor, user, onLogout }: { go: (p: string) => void; goA
       <div className="max-w-7xl mx-auto px-4 sm:px-6 h-[64px] flex items-center justify-between gap-4">
         <Logo onClick={() => go("/")} />
         <nav className="hidden lg:flex items-center gap-8">
-          <button className={linkCls} onClick={() => goAnchor("how")}>How it Works</button>
-          <button className={linkCls} onClick={() => goAnchor("security")}>Security &amp; Sandbox</button>
-          <button className={linkCls} onClick={() => goAnchor("pricing")}>Pricing</button>
-          <button className={linkCls} onClick={() => go("/dashboard")}>Live Demo</button>
+          <button className={linkCls} onClick={() => goAnchor("how")}>{t('nav_how')}</button>
+          <button className={linkCls} onClick={() => goAnchor("security")}>{t('nav_security')}</button>
+          <button className={linkCls} onClick={() => goAnchor("pricing")}>{t('nav_pricing')}</button>
+          <button className={linkCls} onClick={() => go("/dashboard")}>{t('nav_live')}</button>
         </nav>
         <div className="flex items-center gap-2.5">
+          <div className="hidden sm:flex items-center rounded-lg border border-[#E2E8F0] overflow-hidden" role="group" aria-label="Language / Til / Язык">
+            {(["uz", "en", "ru"] as const).map((l) => (
+              <button key={l} onClick={() => setLang(l)} aria-pressed={langUi === l} className={`px-2 py-1.5 text-[11px] font-bold transition-colors ${langUi === l ? "bg-[#2563EB] text-white" : "text-[#475569] hover:bg-[#F8FAFC]"}`}>{l.toUpperCase()}</button>
+            ))}
+          </div>
           {user ? (
             <>
               <span className="hidden md:inline-flex max-w-[170px] truncate text-xs font-semibold text-[#475569] bg-[#F8FAFC] border border-[#E2E8F0] px-2.5 py-1.5 rounded-lg" title={user.email}>{user.email}</span>
               <button onClick={onLogout} className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#475569] hover:text-red-600 px-2.5 py-2 rounded-lg transition-colors" aria-label="Sign out"><LogOut size={16} /></button>
             </>
           ) : (
-            <button onClick={() => go("/login")} className="hidden sm:inline-flex text-sm font-semibold text-[#0F172A] px-3.5 py-2 rounded-lg hover:bg-[#F8FAFC] border border-transparent hover:border-[#E2E8F0] transition-colors">Sign In</button>
+            <button onClick={() => go("/login")} className="hidden sm:inline-flex text-sm font-semibold text-[#0F172A] px-3.5 py-2 rounded-lg hover:bg-[#F8FAFC] border border-transparent hover:border-[#E2E8F0] transition-colors">{t('nav_signin')}</button>
           )}
           <button onClick={() => go(user ? "/dashboard" : "/login")} className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs sm:text-sm font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] px-3 sm:px-4 py-2.5 rounded-lg transition-colors">
-            <KeyRound size={15} className="shrink-0" /> Get Audit Key
+            <KeyRound size={15} className="shrink-0" /> {t('nav_getkey')}
           </button>
           <button className="lg:hidden p-2 text-[#475569]" onClick={() => setOpen(!open)} aria-label="Menu">{open ? <X size={20} /> : <Menu size={20} />}</button>
         </div>
       </div>
       {open && (
         <div className="lg:hidden border-t border-[#E2E8F0] px-4 py-3 flex flex-col gap-1 bg-white">
-          <button className="text-left px-3 py-2.5 rounded-lg text-sm font-medium hover:bg-[#F8FAFC]" onClick={goAndClose(() => goAnchor("how"))}>How it Works</button>
-          <button className="text-left px-3 py-2.5 rounded-lg text-sm font-medium hover:bg-[#F8FAFC]" onClick={goAndClose(() => goAnchor("security"))}>Security &amp; Sandbox</button>
-          <button className="text-left px-3 py-2.5 rounded-lg text-sm font-medium hover:bg-[#F8FAFC]" onClick={goAndClose(() => goAnchor("pricing"))}>Pricing</button>
-          <button className="text-left px-3 py-2.5 rounded-lg text-sm font-medium hover:bg-[#F8FAFC]" onClick={goAndClose(() => go("/dashboard"))}>Live Demo</button>
-          <button className="text-left px-3 py-2.5 rounded-lg text-sm font-medium hover:bg-[#F8FAFC]" onClick={goAndClose(() => go("/docs"))}>SDK Documentation</button>
+          <button className="text-left px-3 py-2.5 rounded-lg text-sm font-medium hover:bg-[#F8FAFC]" onClick={goAndClose(() => goAnchor("how"))}>{t('nav_how')}</button>
+          <button className="text-left px-3 py-2.5 rounded-lg text-sm font-medium hover:bg-[#F8FAFC]" onClick={goAndClose(() => goAnchor("security"))}>{t('nav_security')}</button>
+          <button className="text-left px-3 py-2.5 rounded-lg text-sm font-medium hover:bg-[#F8FAFC]" onClick={goAndClose(() => goAnchor("pricing"))}>{t('nav_pricing')}</button>
+          <button className="text-left px-3 py-2.5 rounded-lg text-sm font-medium hover:bg-[#F8FAFC]" onClick={goAndClose(() => go("/dashboard"))}>{t('nav_live')}</button>
+          <button className="text-left px-3 py-2.5 rounded-lg text-sm font-medium hover:bg-[#F8FAFC]" onClick={goAndClose(() => go("/docs"))}>{t('nav_docs')}</button>
         </div>
       )}
     </header>
@@ -111,24 +123,23 @@ function Landing({ go, goAnchor, toast, onSampleReport, user, onLogout }: { go: 
         <div className="absolute inset-0 opacity-[0.35] pointer-events-none" style={{ backgroundImage: "radial-gradient(#CBD5E1 1px, transparent 1px)", backgroundSize: "26px 26px", maskImage: "linear-gradient(to bottom, black, transparent 65%)", WebkitMaskImage: "linear-gradient(to bottom, black, transparent 65%)" }} />
         <div className="relative max-w-7xl mx-auto px-4 sm:px-6 pt-16 sm:pt-24 pb-16 text-center">
           <div className="inline-flex items-center gap-2 bg-white border border-[#BFDBFE] text-[#2563EB] text-xs font-bold tracking-wide px-3.5 py-1.5 rounded-full shadow-sm">
-            <Sparkles size={13} /> AI-Powered IAST &amp; Pentest Agent <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 pulse-dot" />
+            <Sparkles size={13} /> {t('hero_badge')} <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 pulse-dot" />
           </div>
           <h1 className="mt-6 text-[42px] leading-[1.05] sm:text-6xl lg:text-[68px] font-extrabold tracking-tight max-w-3xl mx-auto">
-            Break your app with AI <span className="text-[#2563EB]">before hackers do.</span>
+            {t('hero_title1')}{" "}<span className="text-[#2563EB]">{t('hero_title2')}</span>
           </h1>
           <p className="mt-5 text-lg sm:text-xl leading-relaxed text-[#475569] max-w-2xl mx-auto">
-            Drop a 2-line SDK into your backend with a one-time API key. Our AI agent maps hidden endpoints,
-            stress-tests authentication, and delivers copy-paste code patches — then self-destructs.
+            {t('hero_sub')}
           </p>
           <div className="mt-8 flex flex-col sm:flex-row items-center justify-center gap-3">
             <button onClick={() => go("/dashboard")} className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold px-7 py-3.5 rounded-xl text-[15px] transition-colors">
-              <Zap size={17} /> Start One-Time Audit
+              <Zap size={17} /> {t('hero_cta1')}
             </button>
             <button onClick={onSampleReport} className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-white border border-[#E2E8F0] hover:border-slate-300 text-[#0F172A] font-semibold px-7 py-3.5 rounded-xl text-[15px] transition-colors">
-              <FileText size={17} className="text-[#2563EB]" /> View Latest Real Report
+              <FileText size={17} className="text-[#2563EB]" /> {t('hero_cta2')}
             </button>
           </div>
-          <p className="mt-4 font-mono text-xs text-[#94A3B8]">$19 one-time · no subscription · key burns after scan · backend on :4000</p>
+          <p className="mt-4 font-mono text-xs text-[#94A3B8]">{t('hero_note')}</p>
 
           <div id="demo" className="mt-14 max-w-5xl mx-auto text-left rounded-2xl border border-[#E2E8F0] bg-white overflow-hidden shadow-[0_24px_60px_-24px_rgba(15,23,42,0.18)]">
             <div className="flex items-center justify-between px-4 sm:px-5 py-3 border-b border-[#E2E8F0] bg-[#F8FAFC]">
@@ -167,14 +178,14 @@ function Landing({ go, goAnchor, toast, onSampleReport, user, onLogout }: { go: 
               </div>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 border-t border-[#E2E8F0] divide-x divide-[#E2E8F0]">
-              {[["10+", "deep probe checks"], ["15", "login attempts / probe"], ["~2s", "SDK handshake after boot"], ["100%", "keys burned after use"]].map(([n, l]) => (
+              {[["10+", t('stat1')], ["15", t('stat2')], ["~2s", t('stat3')], ["100%", t('stat4')]].map(([n, l]) => (
                 <div key={l} className="px-4 py-3.5 text-center"><div className="text-lg font-extrabold">{n}</div><div className="text-[11px] font-medium text-[#475569]">{l}</div></div>
               ))}
             </div>
           </div>
 
           <div className="mt-10 flex flex-wrap items-center justify-center gap-x-8 gap-y-2 text-sm font-semibold text-slate-400">
-            <span className="font-mono text-xs tracking-widest">TRUSTED BY TEAMS AT</span>
+            <span className="font-mono text-xs tracking-widest">{t('trusted_by')}</span>
             <span>◆ Northwind</span><span>⬢ Helios Labs</span><span>● Framebase</span><span>▲ Kartik Financial</span><span>■ Loopwork</span>
           </div>
         </div>
@@ -183,7 +194,7 @@ function Landing({ go, goAnchor, toast, onSampleReport, user, onLogout }: { go: 
       {/* Tutorial video — real recorded walkthrough */}
       <section id="video" className="py-16 sm:py-20 border-t border-[#E2E8F0] scroll-mt-16">
         <div className="max-w-5xl mx-auto px-4 sm:px-6">
-          <SectionHeading eyebrow="Watch it work" title="From sign-up to AI security report in 40 seconds" sub="Real recording, no staging tricks: register (free trial key included), generate a one-time key, run a live scan against a deliberately vulnerable app, and open the AI report with copy-paste patches." />
+          <SectionHeading eyebrow={t('video_eyebrow')} title={t('video_title')} sub={t('video_sub')} />
           <div className="mt-10 rounded-2xl border border-[#E2E8F0] overflow-hidden bg-[#0B1220] shadow-[0_24px_60px_-24px_rgba(15,23,42,0.35)]">
             <video
               className="w-full aspect-video bg-black"
@@ -199,9 +210,9 @@ function Landing({ go, goAnchor, toast, onSampleReport, user, onLogout }: { go: 
           </div>
           <div className="mt-5 grid sm:grid-cols-3 gap-3 text-center text-sm">
             {[
-              ["1 · Register", "Free trial key is issued automatically"],
-              ["2 · Generate + scan", "One-time key → live probes in seconds"],
-              ["3 · AI report", "Evidence, patches, key burns itself"],
+              [t('vstep1t'), t('vstep1d')],
+              [t('vstep2t'), t('vstep2d')],
+              [t('vstep3t'), t('vstep3d')],
             ].map(([t, s]) => (
               <div key={t} className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3">
                 <div className="font-bold text-[#0F172A]">{t}</div>
@@ -214,12 +225,12 @@ function Landing({ go, goAnchor, toast, onSampleReport, user, onLogout }: { go: 
 
       <section id="how" className="py-20 sm:py-24 border-t border-[#E2E8F0] bg-[#F8FAFC] scroll-mt-16">
         <div className="max-w-7xl mx-auto px-4 sm:px-6">
-          <SectionHeading eyebrow="How it works" title="How One-Time Audit Works" sub="No permanent access. No long contracts. One key, one scan, one burned token — and a report your engineers can ship from." />
+          <SectionHeading eyebrow={t('how_eyebrow')} title={t('how_title')} sub={t('how_sub')} />
           <div className="mt-12 grid md:grid-cols-3 gap-5 relative">
             {[
-              { icon: KeyRound, step: "Step 1", title: "Generate One-Time Key", body: "POST /api/keys/generate mints a cryptographically secure dh_once_ key with status READY — stored in SQLite, single-use by design.", mono: "dh_once_9f8a1c2b7e…" },
-              { icon: Code, step: "Step 2", title: "Attach 2-Line SDK", body: "debugHunterMiddleware maps every Express route from your live app and handshakes 2 seconds after boot. The backend then probes your real HTTP endpoints.", mono: "POST /api/agent/handshake ✓" },
-              { icon: Sparkles, step: "Step 3", title: "Get AI Patches & Auto-Expire", body: "Gemini analyses the real probe evidence and writes production-ready patches. The report saves to SQLite and the key is instantly burned to EXPIRED.", mono: "key status → EXPIRED 🔥" },
+              { icon: KeyRound, step: "Step 1", title: t('step1_title'), body: t('step1_body'), mono: "dh_once_9f8a1c2b7e…" },
+              { icon: Code, step: "Step 2", title: t('step2_title'), body: t('step2_body'), mono: "POST /api/agent/handshake ✓" },
+              { icon: Sparkles, step: "Step 3", title: t('step3_title'), body: t('step3_body'), mono: "key status → EXPIRED 🔥" },
             ].map((s, i) => (
               <div key={s.title} className="relative bg-white border border-[#E2E8F0] rounded-2xl p-6 hover:border-[#BFDBFE] transition-colors">
                 <div className="flex items-center justify-between">
@@ -239,7 +250,7 @@ function Landing({ go, goAnchor, toast, onSampleReport, user, onLogout }: { go: 
 
       <section id="security" className="py-20 sm:py-24 scroll-mt-16">
         <div className="max-w-7xl mx-auto px-4 sm:px-6">
-          <SectionHeading eyebrow="Security & Sandbox" title="Aggressive on bugs. Gentle on your app." sub="The agent attacks like a pentester, but it is fenced in like a test harness. Your production data never leaves your machine." />
+          <SectionHeading eyebrow={t('sec_eyebrow')} title={t('sec_title')} sub="The agent attacks like a pentester, but it is fenced in like a test harness. Your production data never leaves your machine." />
           <div className="mt-12 grid md:grid-cols-3 gap-5">
             {[
               { icon: EyeOff, title: "Runtime-only — zero source upload", body: "The SDK observes live route behavior in-process and sends only the route table + your baseUrl. No codebase, no .env, no database dumps are ever sent to our servers.", list: ["In-process middleware only", "Payloads are synthetic & canned", "No PII leaves your host"] },
@@ -273,7 +284,7 @@ function Landing({ go, goAnchor, toast, onSampleReport, user, onLogout }: { go: 
 
       <section id="pricing" className="py-20 sm:py-24 border-t border-[#E2E8F0] bg-[#F8FAFC] scroll-mt-16">
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
-          <SectionHeading eyebrow="Pricing" title="Pay-per-scan. No subscription traps." sub="Buy one audit when you need it — before launch, after a refactor, or in CI. Keys are minted in the dashboard and burn after a single scan." />
+          <SectionHeading eyebrow={t('price_eyebrow')} title={t('price_title')} sub="Buy one audit when you need it — before launch, after a refactor, or in CI. Keys are minted in the dashboard and burn after a single scan." />
           <div className="mt-12 grid md:grid-cols-3 gap-5 items-stretch">
             {PLANS.map((p) => (
               <div key={p.name} className={`relative flex flex-col rounded-2xl p-6 bg-white ${p.tag ? "border-2 border-[#2563EB] shadow-[0_20px_50px_-20px_rgba(37,99,235,0.35)]" : "border border-[#E2E8F0]"}`}>
@@ -324,8 +335,8 @@ function Landing({ go, goAnchor, toast, onSampleReport, user, onLogout }: { go: 
               <p className="mt-3 inline-flex items-center gap-1.5 text-emerald-400 font-semibold text-xs"><span className="w-2 h-2 rounded-full bg-emerald-400 pulse-dot" /> Backend :4000 · Demo target auto-spawns</p>
             </div>
             {[
-              { h: "Product", links: [["How it Works", "how"], ["Security & Sandbox", "security"], ["Pricing", "pricing"]] },
-              { h: "Developers", links: [["SDK Documentation", "docs-page"], ["Latest Report", "report"], ["Live Demo", "demo-page"]] },
+              { h: "Product", links: [[t('nav_how'), "how"], [t('nav_security'), "security"], ["Pricing", "pricing"]] },
+              { h: "Developers", links: [["{t('nav_docs')}", "docs-page"], ["Latest Report", "report"], ["Live Demo", "demo-page"]] },
               { h: "Company", links: [["About", "security"], ["Responsible Disclosure", "docs-page"], ["Privacy", "docs-page"]] },
             ].map((col) => (
               <div key={col.h}>
@@ -411,13 +422,13 @@ function AuthView({ initialMode, go, onAuth }: { initialMode: "login" | "registe
       <main className="flex-1 grid place-items-center px-4 py-12">
         <div className="w-full max-w-md fade-up">
           <div className="text-center">
-            <h1 className="text-2xl font-extrabold tracking-tight">{mode === "login" ? "Sign in to DebugHunter" : "Create your account"}</h1>
-            <p className="mt-1.5 text-sm text-[#475569]">Your keys and reports are private to your account.</p>
+            <h1 className="text-2xl font-extrabold tracking-tight">{mode === "login" ? t('auth_signin_title') : t('auth_register_title')}</h1>
+            <p className="mt-1.5 text-sm text-[#475569]">{t('auth_sub')}</p>
           </div>
           <div className="mt-6 bg-white border border-[#E2E8F0] rounded-2xl p-6">
             <div className="grid grid-cols-2 gap-1.5 p-1.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl" role="tablist">
               {(["login", "register"] as const).map((m) => (
-                <button key={m} role="tab" aria-selected={mode === m} onClick={() => switchMode(m)} className={`text-sm font-bold py-2 rounded-lg transition-colors ${mode === m ? "bg-white text-[#2563EB] border border-[#BFDBFE] shadow-sm" : "text-[#475569] border border-transparent"}`}>{m === "login" ? "Sign In" : "Register"}</button>
+                <button key={m} role="tab" aria-selected={mode === m} onClick={() => switchMode(m)} className={`text-sm font-bold py-2 rounded-lg transition-colors ${mode === m ? "bg-white text-[#2563EB] border border-[#BFDBFE] shadow-sm" : "text-[#475569] border border-transparent"}`}>{m === "login" ? t('auth_tab_login') : t('auth_tab_register')}</button>
               ))}
             </div>
             <div className="mt-5 grid grid-cols-2 gap-2.5">
@@ -433,33 +444,33 @@ function AuthView({ initialMode, go, onAuth }: { initialMode: "login" | "registe
               )}
             </div>
             {oauthStatus && !oauthStatus.github && !oauthStatus.google && (
-              <p className="mt-2 text-center text-[11px] text-[#94A3B8]">OAuth tugmalari tez orada — hozircha email/parol bilan kiring (bepul trial kalit avtomatik beriladi).</p>
+              <p className="mt-2 text-center text-[11px] text-[#94A3B8]">{t('auth_oauth_soon')}</p>
             )}
             <div className="mt-4 flex items-center gap-3 text-[11px] font-bold tracking-widest text-[#94A3B8]"><span className="flex-1 h-px bg-[#E2E8F0]" />OR WITH EMAIL<span className="flex-1 h-px bg-[#E2E8F0]" /></div>
             <form onSubmit={submit} className="mt-4 space-y-4">
               {mode === "register" && (
                 <label className="block">
-                  <span className="text-xs font-bold tracking-wide">NAME</span>
+                  <span className="text-xs font-bold tracking-wide">{t('auth_name')}</span>
                   <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name" className="mt-1.5 w-full text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl px-3.5 py-3 outline-none focus:border-[#2563EB] focus:bg-white focus:ring-2 focus:ring-[#2563EB]/15 transition" />
                 </label>
               )}
               <label className="block">
-                <span className="text-xs font-bold tracking-wide">EMAIL</span>
+                <span className="text-xs font-bold tracking-wide">{t('auth_email')}</span>
                 <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@company.com" className="mt-1.5 w-full text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl px-3.5 py-3 outline-none focus:border-[#2563EB] focus:bg-white focus:ring-2 focus:ring-[#2563EB]/15 transition" />
               </label>
               <label className="block">
-                <span className="text-xs font-bold tracking-wide">PASSWORD {mode === "register" && <span className="font-normal text-[#94A3B8]">(min. 8 characters)</span>}</span>
+                <span className="text-xs font-bold tracking-wide">{t('auth_password')} {mode === "register" && <span className="font-normal text-[#94A3B8]">({t('auth_password_hint')})</span>}</span>
                 <input type="password" required minLength={mode === "register" ? 8 : undefined} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" className="mt-1.5 w-full text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl px-3.5 py-3 outline-none focus:border-[#2563EB] focus:bg-white focus:ring-2 focus:ring-[#2563EB]/15 transition" />
               </label>
               {mode === "register" && (
                 <label className="flex items-start gap-2.5 text-[13px] leading-relaxed text-[#475569] cursor-pointer">
                   <input type="checkbox" checked={acceptTerms} onChange={(e) => setAcceptTerms(e.target.checked)} className="mt-0.5 w-4 h-4 accent-[#2563EB] shrink-0" />
-                  <span>I confirm I will only run security tests on systems I own or have explicit written permission to test, and I accept the Terms of Service &amp; Privacy Policy.</span>
+                  <span>{t('auth_terms')}</span>
                 </label>
               )}
               {error && <div className="rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm px-3.5 py-2.5 flex items-start gap-2"><TriangleAlert size={15} className="shrink-0 mt-0.5" />{error}</div>}
               <button type="submit" disabled={busy} className="w-full inline-flex items-center justify-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white font-semibold text-sm px-5 py-3.5 rounded-xl transition-colors">
-                {busy ? <LoaderCircle size={16} className="animate-spin" /> : <Lock size={15} />} {mode === "login" ? "Sign In" : "Create Account"}
+                {busy ? <LoaderCircle size={16} className="animate-spin" /> : <Lock size={15} />} {mode === "login" ? t('auth_submit_login') : t('auth_submit_register')}
               </button>
             </form>
             {trialKey && pendingAuth && (
@@ -475,7 +486,7 @@ function AuthView({ initialMode, go, onAuth }: { initialMode: "login" | "registe
             )}
             <p className="mt-4 text-center text-xs text-[#94A3B8] leading-relaxed">Passwords are stored as scrypt hashes. API keys are stored as SHA-256 hashes. Scan evidence contains no source code.</p>
           </div>
-          <button onClick={() => go("/")} className="mt-4 w-full text-center text-sm font-semibold text-[#2563EB] hover:text-[#1D4ED8]">← Back to landing page</button>
+          <button onClick={() => go("/")} className="mt-4 w-full text-center text-sm font-semibold text-[#2563EB] hover:text-[#1D4ED8]">{t('auth_back')}</button>
         </div>
       </main>
     </div>
@@ -736,9 +747,9 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
   const progress = scan ? Math.round(((doneSteps + (scan.steps.some((s) => s.status === "running") ? 0.5 : 0)) / Math.max(1, scan.steps.length)) * 100) : 0;
 
   const navItems = [
-    { id: "overview" as const, label: "Overview & New Scan", icon: LayoutDashboard },
-    { id: "history" as const, label: "Audit History", icon: History },
-    { id: "billing" as const, label: "Billing / Keys", icon: CreditCard },
+    { id: "overview" as const, label: t('dash_overview'), icon: LayoutDashboard },
+    { id: "history" as const, label: t('dash_history'), icon: History },
+    { id: "billing" as const, label: t('dash_billing'), icon: CreditCard },
   ];
 
   if (!user) return null;
@@ -758,7 +769,7 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
             </button>
           ))}
           <button onClick={() => go("/docs")} className="flex items-center gap-2.5 whitespace-nowrap text-sm font-semibold px-3 py-2.5 rounded-lg text-[#475569] hover:bg-[#F8FAFC] hover:text-[#0F172A] transition-colors">
-            <BookOpen size={17} /> SDK Documentation
+            <BookOpen size={17} /> {t('nav_docs')}
           </button>
         </nav>
         <div className="mt-auto p-4 hidden lg:block">
@@ -769,7 +780,7 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
             </div>
             <div className="mt-2 font-mono text-[11px] text-[#475569]">{keys.length} key(s) in SQLite · {readyCount} READY</div>
           </div>
-          <button onClick={() => go("/")} className="mt-3 text-xs font-semibold text-[#94A3B8] hover:text-[#475569]">← Back to landing page</button>
+          <button onClick={() => go("/")} className="mt-3 text-xs font-semibold text-[#94A3B8] hover:text-[#475569]">{t('auth_back')}</button>
         </div>
       </aside>
 
@@ -847,7 +858,7 @@ x-webhook-id: evt_… (idempotent)
             <>
               <div className="flex flex-wrap items-end justify-between gap-3">
                 <div>
-                  <h1 className="text-2xl sm:text-[28px] font-extrabold tracking-tight">{tab === "history" ? "Audit History" : "Developer Dashboard"}</h1>
+                  <h1 className="text-2xl sm:text-[28px] font-extrabold tracking-tight">{tab === "history" ? t('dash_history') : t('dash_title')}</h1>
                   <p className="text-sm text-[#475569] mt-1">{tab === "history" ? "Straight from SQLite via GET /api/keys — burned keys stay burned, reports stay forever." : "Mint a real one-time key, attach the SDK to your app (or run the demo target), and watch live HTTP probes hit it."}</p>
                 </div>
                 <StatusPill tone={backendOnline ? "green" : "red"}>{backendOnline === null ? "checking backend…" : backendOnline ? `backend online · ${aiInfo}` : "backend offline"}</StatusPill>
@@ -859,18 +870,18 @@ x-webhook-id: evt_… (idempotent)
                     <div className="flex items-center gap-2.5">
                       <span className="grid place-items-center w-9 h-9 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] text-[#2563EB]"><Radar size={18} /></span>
                       <div>
-                        <h2 className="font-bold text-lg leading-tight">Start New Security Audit</h2>
+                        <h2 className="font-bold text-lg leading-tight">{t('dash_new_title')}</h2>
                         <p className="text-xs text-[#94A3B8]">Real key from POST /api/keys/generate · stored in SQLite</p>
                       </div>
                     </div>
 
                     <div className="mt-5 grid sm:grid-cols-2 gap-4">
                       <label className="block">
-                        <span className="text-xs font-bold tracking-wide text-[#0F172A]">PROJECT NAME</span>
+                        <span className="text-xs font-bold tracking-wide text-[#0F172A]">{t('dash_project')}</span>
                         <input value={project} onChange={(e) => setProject(e.target.value)} placeholder="my-awesome-api" className="mt-1.5 w-full font-mono text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl px-3.5 py-3 outline-none focus:border-[#2563EB] focus:bg-white focus:ring-2 focus:ring-[#2563EB]/15 transition" />
                       </label>
                       <label className="block">
-                        <span className="text-xs font-bold tracking-wide text-[#0F172A]">FRAMEWORK</span>
+                        <span className="text-xs font-bold tracking-wide text-[#0F172A]">{t('dash_framework')}</span>
                         <div className="mt-1.5 grid grid-cols-3 gap-1.5 p-1.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl">
                           {[["express", "Express"], ["fastify", "Fastify"], ["nextjs", "Next.js API"]].map(([id, label]) => (
                             <button key={id} onClick={() => setFramework(id)} className={`text-[12px] font-semibold px-2 py-2 rounded-lg transition-colors ${framework === id ? "bg-white text-[#2563EB] border border-[#BFDBFE] shadow-sm" : "text-[#475569] border border-transparent hover:text-[#0F172A]"}`}>{label}</button>
@@ -881,27 +892,27 @@ x-webhook-id: evt_… (idempotent)
 
                     <div className="mt-4 flex flex-col sm:flex-row flex-wrap gap-3">
                       <button onClick={() => void generate()} disabled={busy || backendOnline === false} className="inline-flex items-center justify-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-40 text-white text-sm font-semibold px-5 py-3 rounded-xl transition-colors">
-                        {busy ? <LoaderCircle size={16} className="animate-spin" /> : <KeyRound size={16} />} Generate One-Time API Key
+                        {busy ? <LoaderCircle size={16} className="animate-spin" /> : <KeyRound size={16} />} {t('dash_generate')}
                       </button>
                       <button onClick={() => void runDemo()} disabled={busy || backendOnline === false} className="inline-flex items-center justify-center gap-2 bg-[#0F172A] hover:bg-[#1E293B] disabled:opacity-40 text-white text-sm font-semibold px-5 py-3 rounded-xl transition-colors">
-                        <Play size={16} /> Run Real Scan on Demo App
+                        <Play size={16} /> {t('dash_run_demo')}
                       </button>
                     </div>
                     <p className="mt-2.5 text-xs text-[#94A3B8]">“Run Real Scan” spawns the bundled vulnerable app (auto port ≥4100) with the SDK attached; it handshakes in ~2s and the backend probes it with live HTTP. Or generate a key and attach the SDK to your own app, then just wait here — polling starts automatically.</p>
 
                     <div className="mt-4 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
-                      <div className="text-sm font-bold flex items-center gap-2"><Shield size={15} className="text-[#2563EB]" /> Passive header audit — any public URL</div>
+                      <div className="text-sm font-bold flex items-center gap-2"><Shield size={15} className="text-[#2563EB]" /> {t('dash_passive_title')}</div>
                       <p className="mt-1 text-xs text-[#475569] leading-relaxed">Bitta GET so‘rovi bilan faqat HTTP sarlavhalari va cookie bayroqlarini tekshiradi. Hech qanday hujum yuborilmaydi — shuning uchun ruxsatsiz begona saytlar (masalan, kun.uz) uchun ham xavfsiz: ball faqat sarlavhalar hayotiyiligini baholaydi, to‘liq pentest emas.</p>
                       <div className="mt-3 flex flex-col sm:flex-row gap-2.5">
                         <input value={passiveUrl} onChange={(e) => setPassiveUrl(e.target.value)} placeholder="https://kun.uz" className="flex-1 min-w-0 font-mono text-sm bg-white border border-[#E2E8F0] rounded-xl px-3.5 py-2.5 outline-none focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/15 transition" />
                         <button onClick={() => void runPassive()} disabled={busy || backendOnline === false} className="inline-flex items-center justify-center gap-2 bg-white border border-[#2563EB] text-[#2563EB] hover:bg-[#2563EB] hover:text-white disabled:opacity-40 text-sm font-semibold px-4 py-2.5 rounded-xl transition-colors shrink-0">
-                          <ShieldCheck size={15} /> Passive Audit
+                          <ShieldCheck size={15} /> {t('dash_passive_btn')}
                         </button>
                       </div>
                     </div>
 
                     <div className="mt-4 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
-                      <div className="text-sm font-bold flex items-center gap-2"><Globe size={15} className="text-[#2563EB]" /> External DAST scan — deployed URL</div>
+                      <div className="text-sm font-bold flex items-center gap-2"><Globe size={15} className="text-[#2563EB]" /> {t('dash_external_title')}</div>
                       <p className="mt-1 text-xs text-[#475569] leading-relaxed">Crawls the target, discovers endpoints/APIs and runs the full active probe set (brute-force, IDOR, SQLi/XSS, JWT, GraphQL, SSRF…). Run only on systems you own or intentional playgrounds (e.g. OWASP Juice Shop, Acunetix testphp, Zero Bank). Private/internal addresses are SSRF-blocked in production.</p>
                       <div className="mt-3 flex flex-col sm:flex-row gap-2.5">
                         <input value={externalUrl} onChange={(e) => setExternalUrl(e.target.value)} placeholder="https://juice-shop.herokuapp.com" className="flex-1 min-w-0 font-mono text-sm bg-white border border-[#E2E8F0] rounded-xl px-3.5 py-2.5 outline-none focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/15 transition" />
@@ -942,7 +953,7 @@ x-webhook-id: evt_… (idempotent)
                   {/* Live scan monitor — real backend state */}
                   <section className="mt-5 bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
                     <div className="px-5 sm:px-6 py-4 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3">
-                      <h3 className="font-bold flex items-center gap-2"><Terminal size={17} className="text-[#2563EB]" /> Live Scan Monitor</h3>
+                      <h3 className="font-bold flex items-center gap-2"><Terminal size={17} className="text-[#2563EB]" /> {t('dash_monitor')}</h3>
                       {scan?.status === "EXPIRED" ? <StatusPill tone="red"><Flame size={11} /> KEY BURNED</StatusPill>
                         : scanning ? <StatusPill tone="amber"><LoaderCircle size={11} className="animate-spin" /> SCANNING · {progress}%</StatusPill>
                         : scan ? <StatusPill tone="slate">WAITING FOR SDK HANDSHAKE</StatusPill>
@@ -1141,7 +1152,7 @@ function Report({ keyId, go, toast, user, onLogout }: { keyId: string; go: (p: s
     <div className="min-h-screen bg-[#F8FAFC]">
       <TopNav go={go} goAnchor={(id) => { go("/"); setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth" }), 80); }} toast={toast} user={user} onLogout={onLogout} />
       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
-        <button onClick={() => go("/dashboard")} className="no-print text-sm font-semibold text-[#2563EB] hover:text-[#1D4ED8]">← Back to Dashboard</button>
+        <button onClick={() => go("/dashboard")} className="no-print text-sm font-semibold text-[#2563EB] hover:text-[#1D4ED8]">{t('rep_back')}</button>
         {/* Executive print/PDF summary — screen-hidden, print-only */}
         {report && scan && (
         <div className="hidden print:block mt-4 border border-black p-6 text-black">
@@ -1228,25 +1239,25 @@ function Report({ keyId, go, toast, user, onLogout }: { keyId: string; go: (p: s
             </div>
           </div>
           <div className="flex lg:flex-col gap-2.5 shrink-0 no-print">
-            <button onClick={() => { toast("Preparing PDF export…"); setTimeout(() => window.print(), 350); }} className="flex-1 lg:flex-none inline-flex items-center justify-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold px-5 py-3 rounded-xl transition-colors"><Download size={16} /> Export PDF</button>
-            <button disabled={!!verifyKeyId} onClick={() => void startVerify()} className="flex-1 lg:flex-none inline-flex items-center justify-center gap-2 bg-white border border-emerald-300 text-emerald-700 hover:bg-emerald-50 disabled:opacity-40 text-sm font-semibold px-5 py-3 rounded-xl transition-colors"><RotateCcw size={15} /> {verifyKeyId ? "Verify Running…" : "Re-Scan / Verify Fix"}</button>
-            <button onClick={openPrModal} className="flex-1 lg:flex-none inline-flex items-center justify-center gap-2 bg-[#0F172A] hover:bg-[#1E293B] text-white text-sm font-semibold px-5 py-3 rounded-xl transition-colors"><GitPullRequest size={15} /> Create Fix PR</button>
-            <CopyBtn text={window.location.href} label="Copy Report Link" toast={toast} />
+            <button onClick={() => { toast("Preparing PDF export…"); setTimeout(() => window.print(), 350); }} className="flex-1 lg:flex-none inline-flex items-center justify-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold px-5 py-3 rounded-xl transition-colors"><Download size={16} /> {t('rep_export')}</button>
+            <button disabled={!!verifyKeyId} onClick={() => void startVerify()} className="flex-1 lg:flex-none inline-flex items-center justify-center gap-2 bg-white border border-emerald-300 text-emerald-700 hover:bg-emerald-50 disabled:opacity-40 text-sm font-semibold px-5 py-3 rounded-xl transition-colors"><RotateCcw size={15} /> {verifyKeyId ? t('rep_verify_running') : t('rep_verify')}</button>
+            <button onClick={openPrModal} className="flex-1 lg:flex-none inline-flex items-center justify-center gap-2 bg-[#0F172A] hover:bg-[#1E293B] text-white text-sm font-semibold px-5 py-3 rounded-xl transition-colors"><GitPullRequest size={15} /> {t('rep_pr')}</button>
+            <CopyBtn text={window.location.href} label={t('rep_copylink')} toast={toast} />
             <div className="flex flex-col items-start gap-1.5 pt-1">
-              <span className="text-[10px] font-bold tracking-widest text-[#94A3B8]">TRUST BADGE (live score)</span>
+              <span className="text-[10px] font-bold tracking-widest text-[#94A3B8]">{t('rep_badge_label')}</span>
               <img src={`${api.base}/api/badge/${keyId}.svg`} alt="Verified Secure by DebugHunter AI badge" className="rounded-md border border-[#E2E8F0]" />
-              <CopyBtn text={`[![Verified Secure by DebugHunter AI](${api.base}/api/badge/${keyId}.svg)](${window.location.origin}/report/${keyId})`} label="Copy badge markdown" toast={toast} />
+              <CopyBtn text={`[![Verified Secure by DebugHunter AI](${api.base}/api/badge/${keyId}.svg)](${window.location.origin}/report/${keyId})`} label={t('rep_copy_badge')} toast={toast} />
             </div>
           </div>
         </div>
 
         <div className="mt-5 grid grid-cols-2 lg:grid-cols-5 gap-4">
           {[
-            { label: "Critical", sev: "CRITICAL" as Severity, n: counts.CRITICAL, icon: ShieldAlert, cls: "bg-red-50 border-red-200 text-red-600", bar: "bg-red-500" },
-            { label: "High", sev: "HIGH" as Severity, n: counts.HIGH, icon: TriangleAlert, cls: "bg-orange-50 border-orange-200 text-orange-600", bar: "bg-orange-500" },
-            { label: "Medium", sev: "MEDIUM" as Severity, n: counts.MEDIUM, icon: Gauge, cls: "bg-yellow-50 border-yellow-200 text-yellow-700", bar: "bg-yellow-500" },
-            { label: "Low", sev: "LOW" as Severity, n: counts.LOW, icon: CircleCheck, cls: "bg-sky-50 border-sky-200 text-sky-600", bar: "bg-sky-500" },
-            { label: "Passed Checks", sev: null as Severity | null, n: report.passedChecks.length, icon: CircleCheck, cls: "bg-emerald-50 border-emerald-200 text-emerald-600", bar: "bg-emerald-500" },
+            { label: t('m_critical'), sev: "CRITICAL" as Severity, n: counts.CRITICAL, icon: ShieldAlert, cls: "bg-red-50 border-red-200 text-red-600", bar: "bg-red-500" },
+            { label: t('m_high'), sev: "HIGH" as Severity, n: counts.HIGH, icon: TriangleAlert, cls: "bg-orange-50 border-orange-200 text-orange-600", bar: "bg-orange-500" },
+            { label: t('m_medium'), sev: "MEDIUM" as Severity, n: counts.MEDIUM, icon: Gauge, cls: "bg-yellow-50 border-yellow-200 text-yellow-700", bar: "bg-yellow-500" },
+            { label: t('m_low'), sev: "LOW" as Severity, n: counts.LOW, icon: CircleCheck, cls: "bg-sky-50 border-sky-200 text-sky-600", bar: "bg-sky-500" },
+            { label: t('m_passed'), sev: null as Severity | null, n: report.passedChecks.length, icon: CircleCheck, cls: "bg-emerald-50 border-emerald-200 text-emerald-600", bar: "bg-emerald-500" },
           ].map((m) => (
             <button key={m.label} onClick={() => { if (m.sev) setFilter(m.sev); else setShowPassed((v) => !v); }} className="text-left bg-white border border-[#E2E8F0] rounded-2xl p-4 sm:p-5 hover:border-slate-300 transition-colors">
               <div className="flex items-center justify-between">
@@ -1273,11 +1284,11 @@ function Report({ keyId, go, toast, user, onLogout }: { keyId: string; go: (p: s
           <div className="mt-5 grid lg:grid-cols-2 gap-4">
             {report.executiveSummary && (
               <section className="rounded-2xl border border-[#BFDBFE] bg-[#EFF6FF] p-5">
-                <h3 className="font-bold flex items-center gap-2 text-[#1D4ED8]"><Sparkles size={17} /> AI Executive Summary</h3>
+                <h3 className="font-bold flex items-center gap-2 text-[#1D4ED8]"><Sparkles size={17} /> {t('rep_summary')}</h3>
                 <p className="mt-2 text-sm leading-relaxed text-[#334155]">{report.executiveSummary}</p>
                 {report.remediationOrder && report.remediationOrder.length > 0 && (
                   <div className="mt-3">
-                    <div className="text-[11px] font-bold tracking-widest uppercase text-[#1D4ED8]">Fix in this order</div>
+                    <div className="text-[11px] font-bold tracking-widest uppercase text-[#1D4ED8]">{t('rep_fix_order')}</div>
                     <div className="mt-1.5 flex flex-wrap gap-1.5">
                       {report.remediationOrder.map((ref, i) => {
                         const v = findings.find((f) => f.ref === ref);
@@ -1295,7 +1306,7 @@ function Report({ keyId, go, toast, user, onLogout }: { keyId: string; go: (p: s
             )}
             {report.attackChain && report.attackChain.length > 0 && (
               <section className="rounded-2xl border border-red-200 bg-red-50/50 p-5">
-                <h3 className="font-bold flex items-center gap-2 text-red-600"><Bug size={17} /> Probable Attack Chain</h3>
+                <h3 className="font-bold flex items-center gap-2 text-red-600"><Bug size={17} /> {t('rep_chain')}</h3>
                 <ol className="mt-3 space-y-2.5">
                   {report.attackChain.map((step, i) => (
                     <li key={i} className="flex gap-2.5 text-sm text-[#334155] leading-relaxed">
@@ -1388,7 +1399,7 @@ function Report({ keyId, go, toast, user, onLogout }: { keyId: string; go: (p: s
           <div className="mt-5 grid lg:grid-cols-[380px_1fr] gap-5 items-start pb-4">
             <section className="bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden lg:sticky lg:top-[84px]">
               <div className="p-4 border-b border-[#E2E8F0]">
-                <h2 className="font-bold flex items-center gap-2"><ListChecks size={17} className="text-[#2563EB]" /> Vulnerability Explorer</h2>
+                <h2 className="font-bold flex items-center gap-2"><ListChecks size={17} className="text-[#2563EB]" /> {t('rep_explorer')}</h2>
                 <div className="mt-3 flex flex-wrap gap-1.5" role="tablist" aria-label="Filter by severity">
                   {(["All", "CRITICAL", "HIGH", "MEDIUM", "LOW"] as const).map((f) => {
                     const n = f === "All" ? findings.length : counts[f as Severity];
@@ -1438,7 +1449,7 @@ function Report({ keyId, go, toast, user, onLogout }: { keyId: string; go: (p: s
                 </div>
 
                 <div className="mt-6">
-                  <h3 className="text-sm font-bold flex items-center gap-2"><Bug size={16} className="text-red-500" /> How AI Broke In — Real Probe Evidence</h3>
+                  <h3 className="text-sm font-bold flex items-center gap-2"><Bug size={16} className="text-red-500" /> {t('rep_attack')}</h3>
                   <p className="mt-2 text-[15px] leading-relaxed text-[#334155]">{selected.attackVector}</p>
                   <div className="mt-3">
                     <CodeBlock tone="dark" title={`evidence · ${selected.method} ${selected.endpoint} → ${selected.evidence.statusCodes.join(", ") || "—"}`} code={[
@@ -1450,23 +1461,23 @@ function Report({ keyId, go, toast, user, onLogout }: { keyId: string; go: (p: s
                 </div>
 
                 <div className="mt-5 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] p-4">
-                  <h3 className="text-sm font-bold flex items-center gap-2 text-[#1D4ED8]"><ShieldAlert size={16} /> Business Impact</h3>
+                  <h3 className="text-sm font-bold flex items-center gap-2 text-[#1D4ED8]"><ShieldAlert size={16} /> {t('rep_impact')}</h3>
                   <p className="mt-1.5 text-sm leading-relaxed text-[#334155]">{selected.businessImpact}</p>
                 </div>
 
                 <div className="mt-6">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-sm font-bold flex items-center gap-2"><Sparkles size={16} className="text-[#2563EB]" /> AI Recommended Fix</h3>
+                    <h3 className="text-sm font-bold flex items-center gap-2"><Sparkles size={16} className="text-[#2563EB]" /> {t('rep_fix')}</h3>
                     <div className="flex items-center gap-1.5 no-print" role="tablist" aria-label="Code view">
-                      <button role="tab" aria-selected={fixTab === "patch"} onClick={() => setFixTab("patch")} className={`text-xs font-bold px-3 py-1.5 rounded-lg border transition-colors ${fixTab === "patch" ? "bg-emerald-600 text-white border-emerald-600" : "bg-white text-[#475569] border-[#E2E8F0] hover:border-slate-300"}`}>AI Patched Code</button>
-                      <button role="tab" aria-selected={fixTab === "vuln"} onClick={() => setFixTab("vuln")} className={`text-xs font-bold px-3 py-1.5 rounded-lg border transition-colors ${fixTab === "vuln" ? "bg-red-600 text-white border-red-600" : "bg-white text-[#475569] border-[#E2E8F0] hover:border-slate-300"}`}>Vulnerable Code</button>
+                      <button role="tab" aria-selected={fixTab === "patch"} onClick={() => setFixTab("patch")} className={`text-xs font-bold px-3 py-1.5 rounded-lg border transition-colors ${fixTab === "patch" ? "bg-emerald-600 text-white border-emerald-600" : "bg-white text-[#475569] border-[#E2E8F0] hover:border-slate-300"}`}>{t('rep_patched')}</button>
+                      <button role="tab" aria-selected={fixTab === "vuln"} onClick={() => setFixTab("vuln")} className={`text-xs font-bold px-3 py-1.5 rounded-lg border transition-colors ${fixTab === "vuln" ? "bg-red-600 text-white border-red-600" : "bg-white text-[#475569] border-[#E2E8F0] hover:border-slate-300"}`}>{t('rep_vulncode')}</button>
                     </div>
                   </div>
                   <div className="mt-3">
                     {fixTab === "patch" ? <DiffBlock variant="patch" code={selected.patchedCode} /> : <DiffBlock variant="vuln" code={selected.vulnerableCodeExample} />}
                   </div>
                   <div className="mt-3 flex flex-wrap items-center gap-2.5 no-print">
-                    <button onClick={async () => { await copyText(selected.patchedCode); toast("Patch copied — paste it into your app"); }} className="inline-flex items-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold px-4 py-2.5 rounded-xl transition-colors"><Code size={15} /> Copy Fix</button>
+                    <button onClick={async () => { await copyText(selected.patchedCode); toast("Patch copied — paste it into your app"); }} className="inline-flex items-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold px-4 py-2.5 rounded-xl transition-colors"><Code size={15} /> {t('rep_copyfix')}</button>
                     <CopyBtn text={selected.vulnerableCodeExample} label="Copy vulnerable code" toast={toast} />
                     <span className="text-xs text-[#94A3B8] font-mono">generated by {report.aiProvider} · apply patch, then re-scan with a fresh key</span>
                   </div>
@@ -1493,7 +1504,7 @@ function Report({ keyId, go, toast, user, onLogout }: { keyId: string; go: (p: s
 
         <div className="mt-5 flex flex-col sm:flex-row items-center justify-between gap-3 pb-8">
           <p className="text-xs text-[#94A3B8] font-mono break-all">report {report.id} · key {scan.keyMasked} burned · target {report.targetUrl} · stored in SQLite</p>
-          <button onClick={() => go("/dashboard")} className="no-print inline-flex items-center gap-2 bg-[#0F172A] hover:bg-[#1E293B] text-white text-sm font-semibold px-5 py-3 rounded-xl transition-colors"><RotateCcw size={15} /> Run Another Real Scan</button>
+          <button onClick={() => go("/dashboard")} className="no-print inline-flex items-center gap-2 bg-[#0F172A] hover:bg-[#1E293B] text-white text-sm font-semibold px-5 py-3 rounded-xl transition-colors"><RotateCcw size={15} /> {t('rep_rerun')}</button>
         </div>
       </>
     );
@@ -1520,8 +1531,8 @@ function Docs({ go, toast, user, onLogout }: { go: (p: string) => void; toast: (
     <div className="bg-white min-h-screen">
       <TopNav go={go} goAnchor={(id) => { go("/"); setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth" }), 80); }} toast={toast} user={user} onLogout={onLogout} />
       <main className="max-w-6xl mx-auto px-4 sm:px-6 py-10 sm:py-14">
-        <div className="inline-flex items-center gap-1.5 text-[11px] font-bold tracking-[0.14em] uppercase text-[#2563EB] bg-[#EFF6FF] border border-[#BFDBFE] px-3 py-1 rounded-full"><BookOpen size={12} /> SDK Documentation</div>
-        <h1 className="mt-4 text-3xl sm:text-4xl font-extrabold tracking-tight">Attach the agent in two lines.</h1>
+        <div className="inline-flex items-center gap-1.5 text-[11px] font-bold tracking-[0.14em] uppercase text-[#2563EB] bg-[#EFF6FF] border border-[#BFDBFE] px-3 py-1 rounded-full"><BookOpen size={12} /> {t('nav_docs')}</div>
+        <h1 className="mt-4 text-3xl sm:text-4xl font-extrabold tracking-tight">{t('docs_title')}</h1>
         <p className="mt-3 text-lg text-[#475569] max-w-2xl leading-relaxed">Mint a key from the backend, paste it into the middleware, run your app. The SDK handshakes automatically — real probes run against your live endpoints, and the key destroys itself when the report seals.</p>
 
         <section className="mt-8 border border-[#E2E8F0] rounded-2xl overflow-hidden">
@@ -1561,7 +1572,7 @@ function Docs({ go, toast, user, onLogout }: { go: (p: string) => void; toast: (
         </div>
 
         <section className="mt-6 border border-[#E2E8F0] rounded-2xl p-5 sm:p-6">
-          <h3 className="font-bold flex items-center gap-2"><KeyRound size={17} className="text-[#2563EB]" /> One-time key lifecycle (server-enforced)</h3>
+          <h3 className="font-bold flex items-center gap-2"><KeyRound size={17} className="text-[#2563EB]" /> {t('docs_lifecycle')}</h3>
           <div className="mt-5 grid sm:grid-cols-4 gap-3">
             {[
               { icon: KeyRound, t: "READY", d: "Minted by backend", mono: "POST /api/keys/generate" },
@@ -1581,7 +1592,7 @@ function Docs({ go, toast, user, onLogout }: { go: (p: string) => void; toast: (
         </section>
 
         <section className="mt-10 max-w-3xl">
-          <h2 className="text-2xl font-extrabold tracking-tight">Frequently asked questions</h2>
+          <h2 className="text-2xl font-extrabold tracking-tight">{t('docs_faq')}</h2>
           <div className="mt-4 divide-y divide-[#E2E8F0] border border-[#E2E8F0] rounded-2xl overflow-hidden">
             {FAQS.map((f, i) => (
               <div key={f.q}>
@@ -1650,6 +1661,14 @@ export default function App() {
       window.history.replaceState({}, "", window.location.pathname);
     }).catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const [, setLangTick] = useState<Lang>(() => getLang());
+  useEffect(() => {
+    document.documentElement.lang = getLang();
+    const onLang = () => { document.documentElement.lang = getLang(); setLangTick(getLang()); };
+    window.addEventListener("dh:lang", onLang);
+    return () => window.removeEventListener("dh:lang", onLang);
   }, []);
 
   useEffect(() => {
