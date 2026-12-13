@@ -1,7 +1,7 @@
 import { lookup } from "node:dns/promises";
 import http from "node:http";
 import https from "node:https";
-import { isIP } from "node:net";
+import { isIP, type LookupFunction } from "node:net";
 
 /**
  * SSRF guard for scanner targets.
@@ -107,20 +107,27 @@ export function pinnedFetch(urlStr: string, init: { method?: string; headers?: R
     const isHttps = url.protocol === "https:";
     const headers: Record<string, string> = { ...(init.headers ?? {}), host: url.host };
     const lookupFn = pinnedIp
-      ? ((_hostname: string, _opts: unknown, cb: (err: NodeJS.ErrnoException | null, address: string, family: number) => void) => {
-          cb(null, pinnedIp, isIP(pinnedIp) === 6 ? 6 : 4);
-        }) as never
+      ? ((_hostname: string, opts: unknown, cb?: (err: NodeJS.ErrnoException | null, address: string | { address: string; family: number }[], family?: number) => void) => {
+          // Node may call lookup as (hostname, cb) or (hostname, options, cb),
+          // and with {all:true} under happy-eyeballs it expects an ARRAY back.
+          const callback = (typeof opts === "function" ? opts : cb) as (err: NodeJS.ErrnoException | null, address: string | { address: string; family: number }[], family?: number) => void;
+          const family = isIP(pinnedIp) === 6 ? 6 : 4;
+          const wantsAll = Boolean(opts && typeof opts === "object" && (opts as { all?: boolean }).all);
+          if (wantsAll) callback(null, [{ address: pinnedIp, family }]);
+          else callback(null, pinnedIp, family);
+        }) as unknown as LookupFunction
       : undefined;
-    const req = (isHttps ? https : http).request({
+    const requestOptions: https.RequestOptions = {
       protocol: url.protocol,
       hostname: url.hostname,
-      port: url.port || (isHttps ? 443 : 80),
+      port: url.port ? Number(url.port) : isHttps ? 443 : 80,
       path: `${url.pathname}${url.search}`,
       method: init.method ?? "GET",
       headers,
       servername: url.hostname,
       ...(lookupFn ? { lookup: lookupFn } : {}),
-    }, (res) => {
+    };
+    const req = (isHttps ? https : http).request(requestOptions, (res) => {
       const chunks: Buffer[] = [];
       let size = 0;
       res.on("data", (c: Buffer) => { size += c.length; if (size <= 1_000_000) chunks.push(c); });
