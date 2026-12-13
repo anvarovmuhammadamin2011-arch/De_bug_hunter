@@ -118,6 +118,12 @@ service hosts everything (API + UI on the same origin).
   the same schema/queries run against it; no code change needed). Paid
   plans can alternatively attach a persistent disk and set `DH_DB_PATH`.
 
+## Launch assets
+
+- `marketing/LAUNCH_POST_UZ.md` — Telegram/LinkedIn (O‘zbek) tayyor matnlar
+- `marketing/LAUNCH_POST_EN.md` — Product Hunt / Show HN / Reddit (English)
+- `marketing/DEMO_VIDEO_SCRIPT.md` — 60s demo video ssenariysi; jonli oqim skrinshotlari `marketing/demo-screenshots/`
+
 ## Verify
 
 ```bash
