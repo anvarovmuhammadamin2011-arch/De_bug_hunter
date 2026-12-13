@@ -13,7 +13,7 @@ import {
 } from "./db.js";
 import { crawlTarget } from "./crawler.js";
 import { assertPublicTarget } from "./ssrf.js";
-import { getBearerUserId, hashPassword, requireAuth, signToken, verifyPassword, type AuthenticatedRequest } from "./auth.js";
+import { exchangeOAuthCode, getBearerUserId, hashPassword, oauthConfigured, oauthStartUrl, requireAuth, signToken, verifyPassword, type AuthenticatedRequest, type OAuthProvider } from "./auth.js";
 import { passiveHeaderAudit } from "./passive.js";
 import { runScanner } from "./scanner.js";
 import { envAllowsPrivateTargets } from "./ssrf.js";
@@ -81,6 +81,23 @@ function rateLimit(max: number, windowMs = 60_000) {
 
 const scans = new Map<string, ScanState>();
 const demoChildren = new Map<string, ChildProcess>();
+
+/* Scan queue: at most DH_MAX_CONCURRENT_SCANS (default 3) active scans;
+   the rest wait FIFO instead of stampeding the server. */
+const MAX_CONCURRENT_SCANS = Math.max(1, Number(process.env.DH_MAX_CONCURRENT_SCANS || 3));
+let activeScans = 0;
+const scanWaiters: Array<() => void> = [];
+async function withScanSlot<T>(scan: ScanState | undefined, fn: () => Promise<T>): Promise<T> {
+  if (activeScans >= MAX_CONCURRENT_SCANS) {
+    scan?.logs.push({ ts: new Date().toLocaleTimeString("en-GB", { hour12: false }), level: "info", text: `queued — waiting for a free scan slot (max ${MAX_CONCURRENT_SCANS} concurrent)` });
+    await new Promise<void>((resolve) => scanWaiters.push(resolve));
+  }
+  activeScans++;
+  try { return await fn(); } finally {
+    activeScans--;
+    scanWaiters.shift()?.();
+  }
+}
 
 const STEP_DEFS = [
   { id: "handshake", label: "Handshake & Key Validation" },
@@ -209,7 +226,13 @@ app.post("/api/auth/register", rateLimit(10), (req, res) => {
   if (req.body?.acceptTerms !== true) return res.status(400).json({ error: "You must accept the Terms (confirm you only scan systems you own or have written permission to test)" });
   if (getUserByEmail(email)) return res.status(409).json({ error: "An account with this email already exists — sign in instead" });
   const user = createUser(email, name, hashPassword(password), true);
-  return res.status(201).json({ token: signToken(user), user: { id: user.id, email: user.email, name: user.name } });
+  // Free trial: every new account gets one READY one-time key to try a real audit.
+  const trial = generateAuditKey("trial-scan (free)", user.id);
+  return res.status(201).json({
+    token: signToken(user),
+    user: { id: user.id, email: user.email, name: user.name },
+    trialKey: { id: trial.auditKey.id, key: trial.secret, keyMasked: maskKey(trial.secret) },
+  });
 });
 
 app.post("/api/auth/login", rateLimit(10), (req, res) => {
@@ -218,6 +241,45 @@ app.post("/api/auth/login", rateLimit(10), (req, res) => {
   const user = getUserByEmail(email);
   if (!user || !verifyPassword(password, user.passwordHash)) return res.status(401).json({ error: "Invalid email or password" });
   return res.json({ token: signToken(user), user: { id: user.id, email: user.email, name: user.name } });
+});
+
+/* OAuth (GitHub / Google) — active only when client id+secret env vars are set. */
+const oauthStates = new Map<string, number>();
+app.get("/api/auth/oauth/:provider/start", (req, res) => {
+  const provider = String(req.params.provider) as OAuthProvider;
+  if (provider !== "github" && provider !== "google") return res.status(404).json({ error: "Unknown provider" });
+  if (!oauthConfigured(provider)) return res.status(503).json({ error: `OAuth is not configured — set ${provider === "github" ? "GITHUB_CLIENT_ID/GITHUB_CLIENT_SECRET" : "GOOGLE_CLIENT_ID/GOOGLE_CLIENT_SECRET"} on the server` });
+  const state = randomUUID();
+  oauthStates.set(state, Date.now() + 10 * 60 * 1000);
+  const redirectUri = `${req.protocol}://${req.get("host")}/api/auth/oauth/${provider}/callback`;
+  return res.redirect(oauthStartUrl(provider, redirectUri, state));
+});
+
+app.get("/api/auth/oauth/:provider/callback", async (req, res) => {
+  const provider = String(req.params.provider) as OAuthProvider;
+  const frontendBase = process.env.FRONTEND_ORIGIN || `${req.protocol}://${req.get("host")}`;
+  const fail = (msg: string) => res.redirect(`${frontendBase}/login?error=${encodeURIComponent(msg)}`);
+  if (provider !== "github" && provider !== "google") return fail("Unknown OAuth provider");
+  if (!oauthConfigured(provider)) return fail("OAuth is not configured on this server yet");
+  const code = typeof req.query.code === "string" ? req.query.code : "";
+  const state = typeof req.query.state === "string" ? req.query.state : "";
+  const expires = oauthStates.get(state);
+  oauthStates.delete(state);
+  if (!code || !expires || expires < Date.now()) return fail("OAuth state expired — please try signing in again");
+  try {
+    const redirectUri = `${req.protocol}://${req.get("host")}/api/auth/oauth/${provider}/callback`;
+    const identity = await exchangeOAuthCode(provider, code, redirectUri);
+    let user = getUserByEmail(identity.email);
+    if (!user) {
+      user = createUser(identity.email, identity.name, hashPassword(randomUUID() + randomUUID()), true);
+    }
+    const params = new URLSearchParams({ token: signToken(user) });
+    if (provider === "github" && identity.accessToken) params.set("gh_token", identity.accessToken);
+    return res.redirect(`${frontendBase}/login?${params.toString()}`);
+  } catch (e) {
+    console.error("[oauth]", provider, e instanceof Error ? e.message : e);
+    return fail("OAuth sign-in failed — please try again");
+  }
 });
 
 app.get("/api/auth/me", requireAuth, (req: AuthenticatedRequest, res) => {
@@ -270,7 +332,7 @@ app.post("/api/agent/handshake", (req, res) => {
     keyId: row.id, status: "SCANNING", steps: freshSteps(), logs: [], report: null,
   };
   scans.set(row.id, scan);
-  void runScanForKey(row.id, body);
+  void withScanSlot(scan, () => runScanForKey(row.id, body));
   return res.status(202).json({ scanId: row.id, keyId: row.id, status: "SCANNING" as KeyStatus });
 });
 
@@ -290,7 +352,7 @@ app.post("/api/agent/local-results", (req, res) => {
   if (typeof body?.baseUrl !== "string" || !Array.isArray(body.findings)) {
     return res.status(400).json({ error: "Expected { baseUrl, routes, findings[], passedChecks[], checksRun }" });
   }
-  const allowedTypes = new Set(["rate-limit", "broken-access", "sqli", "headers", "cors", "hsts", "discovery", "xss", "error-leak", "jwt", "cookie", "fingerprint"]);
+  const allowedTypes = new Set(["rate-limit", "broken-access", "sqli", "headers", "cors", "hsts", "discovery", "xss", "error-leak", "jwt", "cookie", "fingerprint", "ssrf"]);
   const allowedSev = new Set(["CRITICAL", "HIGH", "MEDIUM", "LOW"]);
   const findings = (body.findings as Record<string, unknown>[]).slice(0, 50).map((f, i) => ({
     ref: typeof f.ref === "string" ? f.ref.slice(0, 40) : `local-${i}`,
@@ -313,7 +375,7 @@ app.post("/api/agent/local-results", (req, res) => {
   setKeyStatus(row.id, "SCANNING");
   const scan: ScanState = { keyId: row.id, status: "SCANNING", steps: freshSteps(), logs: [], report: null };
   scans.set(row.id, scan);
-  void (async () => {
+  void withScanSlot(scan, async () => {
     const log = logOf(scan);
     try {
       setStep(scan, "handshake"); completeStep(scan, "handshake", "local-mode results accepted");
@@ -348,7 +410,7 @@ app.post("/api/agent/local-results", (req, res) => {
       setKeyStatus(row.id, "READY");
       log("crit", `local-results analysis failed: ${msg}`);
     }
-  })();
+  });
   return res.status(202).json({ scanId: row.id, keyId: row.id, status: "SCANNING" as KeyStatus });
 });
 
@@ -445,7 +507,7 @@ app.post("/api/scans/external", requireAuth, rateLimit(10), async (req: Authenti
   const { auditKey: row, secret } = generateAuditKey(projectName, req.userId ?? null);
   setKeyStatus(row.id, "SCANNING");
   scans.set(row.id, { keyId: row.id, status: "SCANNING", steps: freshSteps(), logs: [], report: null });
-  void runExternalScan(row.id, parsed.toString(), {});
+  void withScanSlot(scans.get(row.id), () => runExternalScan(row.id, parsed.toString(), {}));
   return res.status(202).json({ keyId: row.id, key: secret, keyMasked: maskKey(secret), status: "SCANNING" as KeyStatus, targetUrl: parsed.toString() });
 });
 
@@ -466,7 +528,7 @@ app.post("/api/scans/:keyId/verify", requireAuth, rateLimit(10), (req: Authentic
   const { auditKey: row, secret } = generateAuditKey(`${original.projectName} (verify fix)`, req.userId ?? null, originalId);
   setKeyStatus(row.id, "SCANNING");
   scans.set(row.id, { keyId: row.id, status: "SCANNING", steps: freshSteps(), logs: [], report: null });
-  void runExternalScan(row.id, report.targetUrl, { routes: report.discoveredEndpoints, onlyTypes, verifyOf: originalId, providerSuffix: "verify-fix re-scan" });
+  void withScanSlot(scans.get(row.id), () => runExternalScan(row.id, report.targetUrl, { routes: report.discoveredEndpoints, onlyTypes, verifyOf: originalId, providerSuffix: "verify-fix re-scan" }));
   return res.status(202).json({ keyId: row.id, key: secret, verifyOf: originalId, onlyTypes, targetUrl: report.targetUrl, status: "SCANNING" as KeyStatus });
 });
 
@@ -662,7 +724,7 @@ app.post("/api/scans/passive", requireAuth, (req: AuthenticatedRequest, res) => 
   const { auditKey: row, secret } = generateAuditKey(projectName, req.userId ?? null);
   setKeyStatus(row.id, "SCANNING");
   scans.set(row.id, { keyId: row.id, status: "SCANNING", steps: freshSteps(), logs: [], report: null });
-  void runPassiveScanForKey(row.id, parsed.toString());
+  void withScanSlot(scans.get(row.id), () => runPassiveScanForKey(row.id, parsed.toString()));
   return res.status(202).json({ keyId: row.id, key: secret, keyMasked: maskKey(secret), status: "SCANNING" as KeyStatus, targetUrl: parsed.toString() });
 });
 
@@ -733,16 +795,24 @@ app.post("/api/webhooks/payments", (req: AuthenticatedRequest, res) => {
     }
   }
   const body = (req.body ?? {}) as Record<string, any>;
-  const eventId = String(req.header("x-webhook-id") || body.id || body.event_id || body.eventId || createHmac("sha256", raw.toString()).digest("hex").slice(0, 32));
+  // Provider shapes: Lemon Squeezy {meta:{event_name,custom_data},data:{attributes:{user_email,quantity}}}
+  // Paddle {event_type:"transaction.completed",data:{custom_data,...}} · generic {id,userId,email,quantity}
+  const data = (body.data ?? {}) as Record<string, any>;
+  const meta = (body.meta ?? {}) as Record<string, any>;
+  const custom = (meta.custom_data ?? data.custom_data ?? body.custom_data ?? body.metadata ?? {}) as Record<string, any>;
+  const eventId = String(req.header("x-webhook-id") || req.header("x-event-id") || body.id || meta.event_id || body.event_id || body.eventId || data.id || createHmac("sha256", raw.toString()).digest("hex").slice(0, 32));
   if (!claimPaymentEvent(eventId, body)) {
     return res.json({ received: true, duplicate: true });
   }
-  const countRaw = Number(body.quantity ?? body.credits ?? body.count ?? (String(body.plan ?? "").toLowerCase().includes("team") ? 5 : 1));
+  const attrs = (data.attributes ?? {}) as Record<string, any>;
+  const countRaw = Number(body.quantity ?? attrs.quantity ?? custom.quantity ?? body.credits ?? body.count ?? (String(body.plan ?? custom.plan ?? "").toLowerCase().includes("team") ? 5 : 1));
   const count = Math.min(10, Math.max(1, Number.isFinite(countRaw) ? Math.floor(countRaw) : 1));
-  const email = typeof (body.email || body.customerEmail || body.metadata?.email) === "string" ? String(body.email || body.customerEmail || body.metadata.email).toLowerCase() : null;
-  let userId: string | null = typeof (body.userId || body.metadata?.userId) === "string" ? String(body.userId || body.metadata.userId) : null;
+  const emailRaw = body.email || body.customerEmail || custom.email || attrs.user_email || data.customer_email || data.email;
+  const email = typeof emailRaw === "string" ? emailRaw.toLowerCase() : null;
+  const userIdRaw = body.userId || custom.userId || custom.user_id || data.userId;
+  let userId: string | null = typeof userIdRaw === "string" ? userIdRaw : null;
   if (!userId && email) userId = getUserByEmail(email)?.id ?? null;
-  const projectName = typeof body.projectName === "string" && body.projectName.trim() ? body.projectName : "paid-scan";
+  const projectName = typeof (body.projectName || custom.projectName) === "string" && String(body.projectName || custom.projectName).trim() ? String(body.projectName || custom.projectName) : "paid-scan";
   const keyIds: string[] = [];
   for (let i = 0; i < count; i++) {
     const { auditKey } = generateAuditKey(projectName, userId);

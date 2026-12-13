@@ -1,3 +1,4 @@
+import { assertPublicTarget, envAllowsPrivateTargets, pinnedFetch } from "./ssrf.js";
 import type { DiscoveredRoute } from "./types.js";
 
 /**
@@ -8,15 +9,20 @@ import type { DiscoveredRoute } from "./types.js";
 const SKIP_EXT = /\.(css|png|jpe?g|gif|svg|ico|woff2?|ttf|eot|map|mp4|pdf)(\?|$)/i;
 
 async function fetchText(url: string, cap = 600_000): Promise<string> {
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), 8000);
-  try {
-    const res = await fetch(url, { redirect: "follow", signal: ctrl.signal, headers: { "user-agent": "Mozilla/5.0 DebugHunter DAST crawler" } });
-    const text = await res.text();
-    return text.slice(0, cap);
-  } finally {
-    clearTimeout(t);
+  // Every hop is SSRF-validated and DNS-pinned (rebinding-safe), redirects followed manually.
+  let current = url;
+  for (let hop = 0; hop <= 3; hop++) {
+    const checked = await assertPublicTarget(current, envAllowsPrivateTargets());
+    current = checked.url.toString();
+    const res = await pinnedFetch(current, { method: "GET", headers: { "user-agent": "Mozilla/5.0 DebugHunter DAST crawler" } }, checked.addresses[0]);
+    const loc = res.headers.get("location");
+    if ((res.status === 301 || res.status === 302 || res.status === 303 || res.status === 307 || res.status === 308) && loc) {
+      current = new URL(loc, current).toString();
+      continue;
+    }
+    return res.text.slice(0, cap);
   }
+  return "";
 }
 
 function templateFromUrl(u: URL): string {

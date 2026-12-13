@@ -84,6 +84,60 @@ export function getBearerUser(req: Request): UserRow | null {
   return id ? getUserById(id) : null;
 }
 
+/* ------------------------------ OAuth ------------------------------ */
+export type OAuthProvider = "github" | "google";
+
+export function oauthConfigured(provider: OAuthProvider): boolean {
+  return provider === "github"
+    ? Boolean(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET)
+    : Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
+}
+
+export function oauthStartUrl(provider: OAuthProvider, redirectUri: string, state: string): string {
+  if (provider === "github") {
+    const q = new URLSearchParams({ client_id: process.env.GITHUB_CLIENT_ID ?? "", redirect_uri: redirectUri, state, scope: "repo read:user user:email" });
+    return `https://github.com/login/oauth/authorize?${q.toString()}`;
+  }
+  const q = new URLSearchParams({
+    client_id: process.env.GOOGLE_CLIENT_ID ?? "", redirect_uri: redirectUri, state,
+    response_type: "code", scope: "openid email profile", access_type: "online", prompt: "select_account",
+  });
+  return `https://accounts.google.com/o/oauth2/v2/auth?${q.toString()}`;
+}
+
+export interface OAuthIdentity { email: string; name: string | null; providerUserId: string; accessToken?: string }
+
+export async function exchangeOAuthCode(provider: OAuthProvider, code: string, redirectUri: string): Promise<OAuthIdentity> {
+  if (provider === "github") {
+    const tokenRes = await fetch("https://github.com/login/oauth/access_token", {
+      method: "POST",
+      headers: { accept: "application/json", "content-type": "application/json" },
+      body: JSON.stringify({ client_id: process.env.GITHUB_CLIENT_ID, client_secret: process.env.GITHUB_CLIENT_SECRET, code, redirect_uri: redirectUri }),
+    });
+    const tokenJson = (await tokenRes.json().catch(() => ({}))) as { access_token?: string; error?: string };
+    if (!tokenJson.access_token) throw new Error(`GitHub token exchange failed: ${tokenJson.error ?? tokenRes.status}`);
+    const gh = (path: string) => fetch(`https://api.github.com${path}`, { headers: { authorization: `Bearer ${tokenJson.access_token}`, accept: "application/vnd.github+json", "user-agent": "DebugHunter" } });
+    const me = (await (await gh("/user")).json().catch(() => ({}))) as { id?: number; name?: string | null; email?: string | null };
+    let email = me.email ?? null;
+    if (!email) {
+      const emails = (await (await gh("/user/emails")).json().catch(() => [])) as { email: string; primary: boolean; verified: boolean }[];
+      email = emails.find((e) => e.primary && e.verified)?.email ?? emails.find((e) => e.verified)?.email ?? emails[0]?.email ?? null;
+    }
+    if (!me.id || !email) throw new Error("GitHub profile did not return an email");
+    return { email, name: me.name ?? null, providerUserId: String(me.id), accessToken: tokenJson.access_token };
+  }
+  const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ code, client_id: process.env.GOOGLE_CLIENT_ID ?? "", client_secret: process.env.GOOGLE_CLIENT_SECRET ?? "", redirect_uri: redirectUri, grant_type: "authorization_code" }),
+  });
+  const tokenJson = (await tokenRes.json().catch(() => ({}))) as { access_token?: string; error?: string };
+  if (!tokenJson.access_token) throw new Error(`Google token exchange failed: ${tokenJson.error ?? tokenRes.status}`);
+  const info = (await (await fetch("https://openidconnect.googleapis.com/v1/userinfo", { headers: { authorization: `Bearer ${tokenJson.access_token}` } })).json().catch(() => ({}))) as { sub?: string; email?: string; name?: string };
+  if (!info.sub || !info.email) throw new Error("Google profile did not return an email");
+  return { email: info.email, name: info.name ?? null, providerUserId: info.sub };
+}
+
 export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
   const user = getBearerUser(req);
   if (!user) {

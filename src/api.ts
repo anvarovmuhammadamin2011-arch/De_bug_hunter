@@ -119,7 +119,7 @@ export const api = {
   base: API_BASE,
   health: () => req<{ ok: boolean; ai: string; model: string }>("/health"),
   register: (email: string, password: string, name: string | null, acceptTerms: boolean) =>
-    req<{ token: string; user: AuthUser }>("/api/auth/register", { method: "POST", body: JSON.stringify({ email, password, name, acceptTerms }) }),
+    req<{ token: string; user: AuthUser; trialKey?: { id: string; key: string; keyMasked: string } }>("/api/auth/register", { method: "POST", body: JSON.stringify({ email, password, name, acceptTerms }) }),
   login: (email: string, password: string) =>
     req<{ token: string; user: AuthUser }>("/api/auth/login", { method: "POST", body: JSON.stringify({ email, password }) }),
   me: () => req<{ user: AuthUser | null }>("/api/auth/me"),

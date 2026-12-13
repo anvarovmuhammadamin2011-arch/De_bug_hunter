@@ -307,6 +307,25 @@ function AuthView({ initialMode, go, onAuth }: { initialMode: "login" | "registe
   const [acceptTerms, setAcceptTerms] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [trialKey, setTrialKey] = useState<{ key: string; keyMasked: string } | null>(null);
+  const [pendingAuth, setPendingAuth] = useState<{ user: { id: string; email: string; name: string | null }; token: string } | null>(null);
+
+  // OAuth callback landing: backend redirects back with ?token=… (&gh_token=…)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get("token");
+    const ghToken = params.get("gh_token");
+    const errParam = params.get("error");
+    if (errParam) { setError(errParam); return; }
+    if (!token) return;
+    if (ghToken) { try { localStorage.setItem("dh_gh_token", ghToken); } catch { /* noop */ } }
+    setToken(token);
+    void api.me().then((r) => {
+      if (r.user) onAuth(r.user, token);
+      else setError("OAuth sign-in could not load your profile — please sign in with email.");
+    }).catch(() => setError("OAuth sign-in failed — please try again."));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -317,6 +336,12 @@ function AuthView({ initialMode, go, onAuth }: { initialMode: "login" | "registe
       const r = mode === "register"
         ? await api.register(email.trim(), password, name.trim() || null, acceptTerms)
         : await api.login(email.trim(), password);
+      const tk = (r as { trialKey?: { key: string; keyMasked: string } }).trialKey;
+      if (mode === "register" && tk) {
+        setPendingAuth({ user: r.user, token: r.token });
+        setTrialKey({ key: tk.key, keyMasked: tk.keyMasked });
+        return;
+      }
       onAuth(r.user, r.token);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Authentication failed");
@@ -340,7 +365,12 @@ function AuthView({ initialMode, go, onAuth }: { initialMode: "login" | "registe
                 <button key={m} role="tab" aria-selected={mode === m} onClick={() => switchMode(m)} className={`text-sm font-bold py-2 rounded-lg transition-colors ${mode === m ? "bg-white text-[#2563EB] border border-[#BFDBFE] shadow-sm" : "text-[#475569] border border-transparent"}`}>{m === "login" ? "Sign In" : "Register"}</button>
               ))}
             </div>
-            <form onSubmit={submit} className="mt-5 space-y-4">
+            <div className="mt-5 grid grid-cols-2 gap-2.5">
+              <a href={`${api.base}/api/auth/oauth/github/start`} className="inline-flex items-center justify-center gap-2 bg-[#0F172A] hover:bg-[#1E293B] text-white text-sm font-semibold px-4 py-3 rounded-xl transition-colors"><GitPullRequest size={16} /> Continue with GitHub</a>
+              <a href={`${api.base}/api/auth/oauth/google/start`} className="inline-flex items-center justify-center gap-2 bg-white border border-[#E2E8F0] hover:border-slate-300 text-[#0F172A] text-sm font-semibold px-4 py-3 rounded-xl transition-colors"><Globe size={16} className="text-[#2563EB]" /> Continue with Google</a>
+            </div>
+            <div className="mt-4 flex items-center gap-3 text-[11px] font-bold tracking-widest text-[#94A3B8]"><span className="flex-1 h-px bg-[#E2E8F0]" />OR WITH EMAIL<span className="flex-1 h-px bg-[#E2E8F0]" /></div>
+            <form onSubmit={submit} className="mt-4 space-y-4">
               {mode === "register" && (
                 <label className="block">
                   <span className="text-xs font-bold tracking-wide">NAME</span>
@@ -366,6 +396,17 @@ function AuthView({ initialMode, go, onAuth }: { initialMode: "login" | "registe
                 {busy ? <LoaderCircle size={16} className="animate-spin" /> : <Lock size={15} />} {mode === "login" ? "Sign In" : "Create Account"}
               </button>
             </form>
+            {trialKey && pendingAuth && (
+              <div className="mt-4 rounded-xl border border-emerald-300 bg-emerald-50 p-4 fade-up">
+                <div className="text-sm font-bold text-emerald-700 flex items-center gap-2"><Check size={15} /> Account created — your free trial key is ready</div>
+                <p className="text-xs text-[#475569] mt-1">Save it now — the full secret is shown only once (the dashboard stores only its hash):</p>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-[12px] font-semibold bg-white border border-emerald-200 rounded-lg px-2.5 py-1.5 break-all flex-1 min-w-[180px]">{trialKey.key}</span>
+                  <CopyBtn text={trialKey.key} label="Copy trial key" toast={() => undefined} />
+                </div>
+                <button onClick={() => onAuth(pendingAuth.user, pendingAuth.token)} className="mt-3 w-full inline-flex items-center justify-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold text-sm px-4 py-3 rounded-xl transition-colors">Continue to Dashboard <ArrowRight size={15} /></button>
+              </div>
+            )}
             <p className="mt-4 text-center text-xs text-[#94A3B8] leading-relaxed">Passwords are stored as scrypt hashes. API keys are stored as SHA-256 hashes. Scan evidence contains no source code.</p>
           </div>
           <button onClick={() => go("/")} className="mt-4 w-full text-center text-sm font-semibold text-[#2563EB] hover:text-[#1D4ED8]">← Back to landing page</button>

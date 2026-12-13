@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { assertPublicTarget } from "./ssrf.js";
+import { assertPublicTarget, pinnedFetch } from "./ssrf.js";
 import type { DiscoveredRoute, Evidence, RawFinding, ScanLog } from "./types.js";
 
 export interface ScanProgress {
@@ -21,17 +21,15 @@ const DB_ERROR_RE = /sql syntax|prisma|mongoser|unterminated quoted string|you h
 type ProbeResult = { status: number; text: string; headers: Headers };
 interface CorpusEntry { url: string; status: number; body: string; headers: Headers }
 
-async function probeRaw(url: string, init: RequestInit = {}): Promise<ProbeResult | null> {
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+async function probeRaw(url: string, init: RequestInit = {}, pinnedIp?: string): Promise<ProbeResult | null> {
   try {
-    const res = await fetch(url, { redirect: "manual", signal: ctrl.signal, ...init });
-    const text = await res.text().catch(() => "");
-    return { status: res.status, text, headers: res.headers };
+    const headers: Record<string, string> = {};
+    const h = init.headers as Record<string, string> | undefined;
+    if (h) for (const [k, v] of Object.entries(h)) headers[k.toLowerCase()] = String(v);
+    const body = typeof init.body === "string" ? init.body : undefined;
+    return await pinnedFetch(url, { method: init.method ?? "GET", headers, body }, pinnedIp);
   } catch {
     return null;
-  } finally {
-    clearTimeout(t);
   }
 }
 
@@ -97,7 +95,13 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
   // (JWT hunting, cookie flag audit) after the active tests finish.
   const corpus: CorpusEntry[] = [];
   const probe = async (url: string, init: RequestInit = {}): Promise<ProbeResult | null> => {
-    const r = await probeRaw(url, init);
+    // Pin target-host connections to the SSRF-validated IP (DNS-rebinding guard).
+    let pinnedIp: string | undefined;
+    try {
+      const u = new URL(url);
+      if (u.hostname === checked.url.hostname) pinnedIp = checked.addresses[0];
+    } catch { /* ignore */ }
+    const r = await probeRaw(url, init, pinnedIp);
     if (r && corpus.length < 300) corpus.push({ url, status: r.status, body: r.text.slice(0, 8000), headers: r.headers });
     return r;
   };

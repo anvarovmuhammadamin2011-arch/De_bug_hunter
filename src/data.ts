@@ -65,13 +65,13 @@ export const DOC_TABS: { id: string; label: string; install: string; code: strin
   {
     id: "express",
     label: "Express (recommended)",
-    install: "npm run server   # terminal 1 — DebugHunter backend on :4000",
+    install: "npm install @debughunter/agent",
     code: `import express from "express";\nimport { debugHunterMiddleware } from "../sdk/debughunter-agent.js";\n\nconst app = express();\napp.use(debugHunterMiddleware({\n  apiKey: "dh_once_…",                 // ← from POST /api/keys/generate\n  serverUrl: "http://127.0.0.1:4000",  // ← your DebugHunter backend\n}));\napp.use(express.json());\n\napp.listen(3000); // SDK handshakes automatically, scan runs, key burns`,
   },
   {
     id: "attach",
     label: "Express — boot-time attach",
-    install: "npm run demo   # try the vulnerable demo app end-to-end",
+    install: "npm install @debughunter/agent   # or run the demo: npm run demo",
     code: `import express from "express";\nimport { attachDebugHunter } from "../sdk/debughunter-agent.js";\n\nconst app = express();\napp.use(express.json());\n\nattachDebugHunter(app, {\n  apiKey: "dh_once_…",\n  serverUrl: "http://127.0.0.1:4000",\n  port: 4001,\n});\n\napp.listen(4001); // handshake fires 2s after boot — no request needed`,
   },
   {
@@ -85,5 +85,11 @@ export const DOC_TABS: { id: string; label: string; install: string; code: strin
     label: "Raw API (any stack)",
     install: "curl -X POST localhost:4000/api/keys/generate",
     code: `// 1) Mint a one-time key\nPOST /api/keys/generate  { "projectName": "my-api" }\n// → { "key": "dh_once_1a2b…", "status": "READY" }\n\n// 2) From your app (the SDK does this for you):\nPOST /api/agent/handshake\nx-debughunter-key: dh_once_…\n{ "baseUrl": "http://127.0.0.1:3000",\n  "routes": [{ "method": "GET", "path": "/api/users", "middlewares": [] }] }\n\n// 3) Poll progress until the key burns:\nGET /api/scans/:keyId/status`,
+  },
+  {
+    id: "ci",
+    label: "GitHub Actions CI gate",
+    install: "copy to .github/workflows/debughunter.yml",
+    code: `# .github/workflows/debughunter.yml — full template:\n# examples/github-actions/debughunter.yml in the DebugHunter repo\nname: DebugHunter Security Audit\non: [push, pull_request]\n\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-node@v4\n        with: { node-version: 20 }\n      # Secrets: DEBUGHUNTER_URL, DEBUGHUNTER_CI_TOKEN\n      - run: |\n          KEY=$(curl -sS -X POST "$DEBUGHUNTER_URL/api/keys/generate" \\\n            -H "x-debughunter-token: $DEBUGHUNTER_CI_TOKEN" \\\n            -d '{"projectName":"ci"}')\n          npm install @debughunter/agent\n          DH_API_KEY=$(echo "$KEY" | jq -r .key) npm start &\n          # poll /api/scans/:keyId/status until report arrives;\n          # exit 1 if any CRITICAL finding exists (deploy gate)`,
   },
 ];

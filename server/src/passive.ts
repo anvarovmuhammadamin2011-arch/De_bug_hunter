@@ -1,4 +1,4 @@
-import { assertPublicTarget } from "./ssrf.js";
+import { assertPublicTarget, pinnedFetch, type PinnedResponse } from "./ssrf.js";
 import type { Severity, Vulnerability } from "./types.js";
 
 export interface PassiveResult {
@@ -18,22 +18,25 @@ const PENALTY: Record<Severity, number> = { CRITICAL: 22, HIGH: 12, MEDIUM: 6, L
  * equivalent to a browser visit + reading the response headers.
  */
 export async function passiveHeaderAudit(targetUrl: string, allowPrivate = false): Promise<PassiveResult> {
-  // SSRF guard first: never fetch private/reserved addresses in production mode.
-  const checked = await assertPublicTarget(targetUrl, allowPrivate);
-  targetUrl = checked.url.toString();
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), 10000);
-  let res: Response;
-  try {
-    res = await fetch(targetUrl, {
-      redirect: "follow",
-      headers: { "user-agent": "Mozilla/5.0 DebugHunter passive header audit (single GET)" },
-      signal: ctrl.signal,
-    });
-  } finally {
-    clearTimeout(t);
+  // SSRF guard + DNS pinning: validate, connect to the validated IP, and
+  // re-validate every redirect hop (max 5) before following it.
+  let current = targetUrl;
+  let res: PinnedResponse | null = null;
+  let finalUrl = targetUrl;
+  for (let hop = 0; hop <= 5; hop++) {
+    const checked = await assertPublicTarget(current, allowPrivate);
+    current = checked.url.toString();
+    res = await pinnedFetch(current, { method: "GET", headers: { "user-agent": "Mozilla/5.0 DebugHunter passive header audit (single GET)" } }, checked.addresses[0]);
+    finalUrl = current;
+    const loc = res.headers.get("location");
+    if ((res.status === 301 || res.status === 302 || res.status === 303 || res.status === 307 || res.status === 308) && loc) {
+      current = new URL(loc, current).toString();
+      continue;
+    }
+    break;
   }
-  await res.text().catch(() => ""); // drain
+  if (!res) throw new Error("Passive audit request failed");
+  const statusCode = res.status;
   const h = res.headers;
   const get = (n: string) => h.get(n);
   const passedChecks: string[] = [];
@@ -108,7 +111,7 @@ export async function passiveHeaderAudit(targetUrl: string, allowPrivate = false
     checksRun++;
     const name = c.split(";")[0]?.split("=")[0]?.trim() || "cookie";
     const missingFlags: string[] = [];
-    if (!/;\s*Secure\b/i.test(c) && res.url.startsWith("https:")) missingFlags.push("Secure");
+    if (!/;\s*Secure\b/i.test(c) && finalUrl.startsWith("https:")) missingFlags.push("Secure");
     if (!/;\s*HttpOnly\b/i.test(c)) missingFlags.push("HttpOnly");
     if (missingFlags.length > 0) insecureCookies.push(`${name} (missing ${missingFlags.join(", ")})`);
     else passedChecks.push(`Cookie ${name} has Secure/HttpOnly flags`);
@@ -137,5 +140,5 @@ export async function passiveHeaderAudit(targetUrl: string, allowPrivate = false
 
   const penalty = vulnerabilities.reduce((s, v) => s + PENALTY[v.severity], 0);
   const securityScore = Math.max(5, Math.min(98, 100 - penalty));
-  return { vulnerabilities, passedChecks, checksRun, securityScore, finalUrl: res.url, status: res.status };
+  return { vulnerabilities, passedChecks, checksRun, securityScore, finalUrl: finalUrl, status: res.status };
 }

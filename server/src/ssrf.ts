@@ -1,4 +1,6 @@
 import { lookup } from "node:dns/promises";
+import http from "node:http";
+import https from "node:https";
 import { isIP } from "node:net";
 
 /**
@@ -15,9 +17,10 @@ import { isIP } from "node:net";
  * itself, or via DH_ALLOW_PRIVATE_TARGETS=true on a trusted dev machine.
  * Production (Render) leaves it off for customer/passive targets.
  *
- * Known limitation: DNS is re-resolved by fetch at connect time (TOCTOU /
- * rebinding). Closing that fully requires connecting to the validated IP
- * with custom TLS SNI — tracked as future hardening.
+ * DNS-rebinding (TOCTOU) mitigation: callers pass the VALIDATED address to
+ * `pinnedFetch`, which connects to that exact IP (custom lookup) while
+ * keeping the original Host header / TLS servername — so a second DNS
+ * resolution can never swap in a private address.
  */
 
 function ipv4ToInt(ip: string): number | null {
@@ -86,6 +89,55 @@ export function isPrivateOrReservedIp(ip: string): boolean {
   if (kind === 4) return isPrivateIpv4(ip);
   if (kind === 6) return isPrivateIpv6(ip);
   return true; // unparseable → treat as blocked
+}
+
+export interface PinnedResponse { status: number; text: string; headers: Headers }
+
+/**
+ * HTTP(S) request pinned to a previously validated IP address.
+ * - Custom `lookup` returns the pinned IP (no second DNS resolution).
+ * - Host header and TLS `servername` keep the original hostname, so virtual
+ *   hosting and certificate validation behave exactly like a normal fetch.
+ * - Does NOT follow redirects (callers follow manually, re-validating hops).
+ */
+export function pinnedFetch(urlStr: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}, pinnedIp?: string): Promise<PinnedResponse> {
+  return new Promise((resolve, reject) => {
+    let url: URL;
+    try { url = new URL(urlStr); } catch (e) { reject(e); return; }
+    const isHttps = url.protocol === "https:";
+    const headers: Record<string, string> = { ...(init.headers ?? {}), host: url.host };
+    const lookupFn = pinnedIp
+      ? ((_hostname: string, _opts: unknown, cb: (err: NodeJS.ErrnoException | null, address: string, family: number) => void) => {
+          cb(null, pinnedIp, isIP(pinnedIp) === 6 ? 6 : 4);
+        }) as never
+      : undefined;
+    const req = (isHttps ? https : http).request({
+      protocol: url.protocol,
+      hostname: url.hostname,
+      port: url.port || (isHttps ? 443 : 80),
+      path: `${url.pathname}${url.search}`,
+      method: init.method ?? "GET",
+      headers,
+      servername: url.hostname,
+      ...(lookupFn ? { lookup: lookupFn } : {}),
+    }, (res) => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      res.on("data", (c: Buffer) => { size += c.length; if (size <= 1_000_000) chunks.push(c); });
+      res.on("end", () => {
+        const hdrs = new Headers();
+        for (const [k, v] of Object.entries(res.headers)) {
+          if (Array.isArray(v)) for (const item of v) hdrs.append(k, item);
+          else if (v !== undefined) hdrs.set(k, v);
+        }
+        resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8"), headers: hdrs });
+      });
+    });
+    req.setTimeout(6000, () => req.destroy(new Error(`request timeout for ${url.hostname}`)));
+    req.on("error", reject);
+    if (init.body) req.write(init.body);
+    req.end();
+  });
 }
 
 export function envAllowsPrivateTargets(): boolean {

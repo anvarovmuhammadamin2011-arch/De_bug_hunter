@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "debughunter-agent"
+version = "0.1.0"
+description = "DebugHunter AI SDK for Python — map your FastAPI/Starlette (ASGI) or Django/Flask (WSGI) routes, handshake with a one-time key, and trigger a real AI security audit of your running app."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+keywords = ["debughunter", "security", "pentest", "iast", "fastapi", "django", "asgi", "wsgi", "middleware"]
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = ["src"]
