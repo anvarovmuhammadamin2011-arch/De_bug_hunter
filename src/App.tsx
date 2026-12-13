@@ -359,6 +359,10 @@ function AuthView({ initialMode, go, onAuth }: { initialMode: "login" | "registe
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [trialKey, setTrialKey] = useState<{ key: string; keyMasked: string } | null>(null);
+  const [oauthStatus, setOauthStatus] = useState<{ github: boolean; google: boolean } | null>(null);
+  useEffect(() => {
+    fetch(`${api.base}/api/auth/oauth/status`).then((r) => r.json()).then((j) => setOauthStatus({ github: Boolean(j.github), google: Boolean(j.google) })).catch(() => setOauthStatus({ github: false, google: false }));
+  }, []);
   const [pendingAuth, setPendingAuth] = useState<{ user: { id: string; email: string; name: string | null }; token: string } | null>(null);
 
   // OAuth callback landing: backend redirects back with ?token=… (&gh_token=…)
@@ -417,9 +421,20 @@ function AuthView({ initialMode, go, onAuth }: { initialMode: "login" | "registe
               ))}
             </div>
             <div className="mt-5 grid grid-cols-2 gap-2.5">
-              <a href={`${api.base}/api/auth/github`} className="inline-flex items-center justify-center gap-2 bg-[#0F172A] hover:bg-[#1E293B] text-white text-sm font-semibold px-4 py-3 rounded-xl transition-colors"><GitPullRequest size={16} /> Continue with GitHub</a>
-              <a href={`${api.base}/api/auth/google`} className="inline-flex items-center justify-center gap-2 bg-white border border-[#E2E8F0] hover:border-slate-300 text-[#0F172A] text-sm font-semibold px-4 py-3 rounded-xl transition-colors"><Globe size={16} className="text-[#2563EB]" /> Continue with Google</a>
+              {oauthStatus?.github ? (
+                <a href={`${api.base}/api/auth/github`} className="inline-flex items-center justify-center gap-2 bg-[#0F172A] hover:bg-[#1E293B] text-white text-sm font-semibold px-4 py-3 rounded-xl transition-colors"><GitPullRequest size={16} /> Continue with GitHub</a>
+              ) : (
+                <span className="inline-flex items-center justify-center gap-2 bg-[#F8FAFC] border border-dashed border-[#CBD5E1] text-[#94A3B8] text-sm font-semibold px-4 py-3 rounded-xl cursor-not-allowed" title="GitHub OAuth tez orada — hozircha email bilan kiring"><GitPullRequest size={16} /> GitHub · tez orada</span>
+              )}
+              {oauthStatus?.google ? (
+                <a href={`${api.base}/api/auth/google`} className="inline-flex items-center justify-center gap-2 bg-white border border-[#E2E8F0] hover:border-slate-300 text-[#0F172A] text-sm font-semibold px-4 py-3 rounded-xl transition-colors"><Globe size={16} className="text-[#2563EB]" /> Continue with Google</a>
+              ) : (
+                <span className="inline-flex items-center justify-center gap-2 bg-[#F8FAFC] border border-dashed border-[#CBD5E1] text-[#94A3B8] text-sm font-semibold px-4 py-3 rounded-xl cursor-not-allowed" title="Google OAuth tez orada — hozircha email bilan kiring"><Globe size={16} /> Google · tez orada</span>
+              )}
             </div>
+            {oauthStatus && !oauthStatus.github && !oauthStatus.google && (
+              <p className="mt-2 text-center text-[11px] text-[#94A3B8]">OAuth tugmalari tez orada — hozircha email/parol bilan kiring (bepul trial kalit avtomatik beriladi).</p>
+            )}
             <div className="mt-4 flex items-center gap-3 text-[11px] font-bold tracking-widest text-[#94A3B8]"><span className="flex-1 h-px bg-[#E2E8F0]" />OR WITH EMAIL<span className="flex-1 h-px bg-[#E2E8F0]" /></div>
             <form onSubmit={submit} className="mt-4 space-y-4">
               {mode === "register" && (

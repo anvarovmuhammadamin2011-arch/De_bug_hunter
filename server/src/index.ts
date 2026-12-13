@@ -244,6 +244,9 @@ app.post("/api/auth/login", rateLimit(10), async (req, res) => {
 });
 
 /* OAuth (GitHub / Google) — active only when client id+secret env vars are set. */
+app.get("/api/auth/oauth/status", (_req, res) => {
+  res.json({ github: oauthConfigured("github"), google: oauthConfigured("google") });
+});
 const oauthStates = new Map<string, number>();
 function oauthStartHandler(provider: OAuthProvider) {
   return (req: AuthenticatedRequest, res: Response) => {
