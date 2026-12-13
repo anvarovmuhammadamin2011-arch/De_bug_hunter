@@ -181,3 +181,41 @@ class DebugHunterWSGIMiddleware(_Base):
                 self._captured_base_url = f"{scheme}://{host}"
             self._schedule()
         return self.app(environ, start_response)
+
+
+class DjangoDebugHunterMiddleware(DebugHunterWSGIMiddleware):
+    """Django middleware (new-style factory).
+
+    Settings (settings.py):
+        MIDDLEWARE = ["debughunter_agent.DjangoDebugHunterMiddleware", ...]
+        DEBUGHUNTER_API_KEY = "dh_once_..."
+        DEBUGHUNTER_MODE = "local"        # or "remote"
+        DEBUGHUNTER_SERVER_URL = "https://de-bug-hunter.onrender.com"  # optional
+    """
+
+    def __init__(self, get_response, api_key=None, server_url=None, mode=None, base_url=None, delay=2.0, quiet=False):
+        cfg = {}
+        try:
+            from django.conf import settings
+
+            cfg = getattr(settings, "DEBUGHUNTER", None) or {}
+            if not isinstance(cfg, dict):
+                cfg = {}
+            api_key = api_key or cfg.get("api_key") or getattr(settings, "DEBUGHUNTER_API_KEY", None)
+            server_url = server_url or cfg.get("server_url") or getattr(settings, "DEBUGHUNTER_SERVER_URL", "http://127.0.0.1:4000")
+            mode = mode or cfg.get("mode") or getattr(settings, "DEBUGHUNTER_MODE", "remote")
+            base_url = base_url or cfg.get("base_url")
+            delay = cfg.get("delay", delay) if delay == 2.0 else delay
+        except Exception:
+            pass
+        if not api_key:
+            raise ValueError("DebugHunter: set DEBUGHUNTER_API_KEY in Django settings (or pass api_key=...)")
+        super().__init__(
+            get_response,
+            api_key=api_key,
+            server_url=server_url or "http://127.0.0.1:4000",
+            mode=mode or "remote",
+            base_url=base_url,
+            delay=delay,
+            quiet=quiet,
+        )

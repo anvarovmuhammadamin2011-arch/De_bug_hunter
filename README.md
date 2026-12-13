@@ -112,9 +112,11 @@ service hosts everything (API + UI on the same origin).
 - **Env vars:** `GEMINI_API_KEY` (required for Gemini patches),
   `GEMINI_MODEL=gemini-3.5-flash-lite`. Do **not** set `SERVER_PORT`
   (Render injects `PORT`) or `VITE_API_URL` (production is same-origin).
-- Free tier: SQLite lives on the ephemeral disk — data resets on redeploy
-  and the service sleeps when idle. Paid plans can attach a persistent disk
-  and set `DH_DB_PATH` to that mount path.
+- Free tier: local SQLite lives on the ephemeral disk — data resets on
+  redeploy and the service sleeps when idle. For permanent storage set
+  `TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN` (free Turso/libSQL cloud DB —
+  the same schema/queries run against it; no code change needed). Paid
+  plans can alternatively attach a persistent disk and set `DH_DB_PATH`.
 
 ## Verify
 

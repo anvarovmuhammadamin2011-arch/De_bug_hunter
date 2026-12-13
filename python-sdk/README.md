@@ -34,10 +34,15 @@ async def users(): ...
 ```python
 # settings.py
 MIDDLEWARE = [
-    "debughunter_agent.DebugHunterWSGIMiddleware",
+    "debughunter_agent.DjangoDebugHunterMiddleware",
     # ... your other middleware ...
 ]
 
+DEBUGHUNTER_API_KEY = "dh_once_..."
+DEBUGHUNTER_MODE = "local"  # or "remote"
+DEBUGHUNTER_SERVER_URL = "https://de-bug-hunter.onrender.com"  # optional
+
+# — or a single dict —
 DEBUGHUNTER = {
     "api_key": "dh_once_...",
     "server_url": "https://de-bug-hunter.onrender.com",
@@ -64,3 +69,12 @@ app.wsgi_app = DebugHunterWSGIMiddleware(app.wsgi_app, api_key="dh_once_...", mo
    Reuse returns `403`.
 
 No source code is uploaded. Requires Python ≥ 3.9. Zero dependencies.
+
+## Publishing to PyPI (maintainers)
+
+```bash
+pip install build twine
+python -m build
+twine upload dist/*
+```
+

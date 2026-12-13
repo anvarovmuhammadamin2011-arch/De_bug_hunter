@@ -13,4 +13,5 @@ keywords = ["debughunter", "security", "pentest", "iast", "fastapi", "django", "
 dependencies = []
 
 [tool.setuptools.packages.find]
-where = ["src"]
+where = ["."]
+include = ["debughunter_agent*"]

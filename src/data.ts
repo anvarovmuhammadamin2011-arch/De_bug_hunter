@@ -87,6 +87,12 @@ export const DOC_TABS: { id: string; label: string; install: string; code: strin
     code: `// 1) Mint a one-time key\nPOST /api/keys/generate  { "projectName": "my-api" }\n// → { "key": "dh_once_1a2b…", "status": "READY" }\n\n// 2) From your app (the SDK does this for you):\nPOST /api/agent/handshake\nx-debughunter-key: dh_once_…\n{ "baseUrl": "http://127.0.0.1:3000",\n  "routes": [{ "method": "GET", "path": "/api/users", "middlewares": [] }] }\n\n// 3) Poll progress until the key burns:\nGET /api/scans/:keyId/status`,
   },
   {
+    id: "python",
+    label: "Python (FastAPI / Django)",
+    install: "pip install debughunter-agent",
+    code: `# FastAPI / Starlette (ASGI)\nfrom fastapi import FastAPI\nfrom debughunter_agent import DebugHunterMiddleware\n\napp = FastAPI()\napp.add_middleware(\n    DebugHunterMiddleware,\n    api_key="dh_once_…",\n    server_url="https://de-bug-hunter.onrender.com",\n    mode="local",  # localhost app → SDK probes locally; omit for public URL\n)\n\n# Django (settings.py)\n# MIDDLEWARE = ["debughunter_agent.DjangoDebugHunterMiddleware", ...]\n# DEBUGHUNTER_API_KEY = "dh_once_…"\n# DEBUGHUNTER_MODE = "local"`,
+  },
+  {
     id: "ci",
     label: "GitHub Actions CI gate",
     install: "copy to .github/workflows/debughunter.yml",

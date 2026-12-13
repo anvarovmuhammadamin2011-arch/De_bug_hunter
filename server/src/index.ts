@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { analyzeWithAI } from "./ai.js";
 import {
   claimPaymentEvent, createUser, deleteKeyForUser, deleteKeyInternal, generateAuditKey, getKeyById, getKeyBySecret, getKeyByVerifyOf,
-  getReportByKeyId, getUserByEmail, listKeysForUser,
+  getReportByKeyId, getUserByEmail, initDb, listKeysForUser,
   maskHint, maskKey, newId, saveReport, setKeyStatus,
 } from "./db.js";
 import { crawlTarget } from "./crawler.js";
@@ -175,9 +175,9 @@ async function runScanForKey(keyId: string, body: HandshakeBody): Promise<void> 
       aiProvider: ai.aiProvider,
       createdAt: new Date().toISOString(),
     };
-    saveReport(report);
+    await saveReport(report);
     // Self-destruct: burn the key the moment the report is sealed.
-    setKeyStatus(keyId, "EXPIRED", new Date().toISOString());
+    await setKeyStatus(keyId, "EXPIRED", new Date().toISOString());
     scan.status = "EXPIRED";
     scan.report = report;
     completeStep(scan, "ai_synthesis", `${ai.vulnerabilities.length} finding(s) with patches`);
@@ -189,7 +189,7 @@ async function runScanForKey(keyId: string, body: HandshakeBody): Promise<void> 
     const msg = err instanceof Error ? err.message : String(err);
     scan.error = msg;
     scan.status = "READY"; // scan never produced a report — key stays reusable for a retry
-    setKeyStatus(keyId, "READY");
+    await setKeyStatus(keyId, "READY");
     for (const s of scan.steps) if (s.status === "running") s.status = "error";
     log("crit", `scan failed: ${msg} — key returned to READY for retry`);
     killDemoChild(keyId);
@@ -217,17 +217,17 @@ app.get("/health", (_req, res) => {
 });
 
 /* ------------------------------- auth ------------------------------- */
-app.post("/api/auth/register", rateLimit(10), (req, res) => {
+app.post("/api/auth/register", rateLimit(10), async (req, res) => {
   const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
   const password = typeof req.body?.password === "string" ? req.body.password : "";
   const name = typeof req.body?.name === "string" && req.body.name.trim() ? req.body.name.trim().slice(0, 80) : null;
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: "Valid email is required" });
   if (password.length < 8) return res.status(400).json({ error: "Password must be at least 8 characters" });
   if (req.body?.acceptTerms !== true) return res.status(400).json({ error: "You must accept the Terms (confirm you only scan systems you own or have written permission to test)" });
-  if (getUserByEmail(email)) return res.status(409).json({ error: "An account with this email already exists — sign in instead" });
-  const user = createUser(email, name, hashPassword(password), true);
+  if (await getUserByEmail(email)) return res.status(409).json({ error: "An account with this email already exists — sign in instead" });
+  const user = await createUser(email, name, hashPassword(password), true);
   // Free trial: every new account gets one READY one-time key to try a real audit.
-  const trial = generateAuditKey("trial-scan (free)", user.id);
+  const trial = await generateAuditKey("trial-scan (free)", user.id);
   return res.status(201).json({
     token: signToken(user),
     user: { id: user.id, email: user.email, name: user.name },
@@ -235,10 +235,10 @@ app.post("/api/auth/register", rateLimit(10), (req, res) => {
   });
 });
 
-app.post("/api/auth/login", rateLimit(10), (req, res) => {
+app.post("/api/auth/login", rateLimit(10), async (req, res) => {
   const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
   const password = typeof req.body?.password === "string" ? req.body.password : "";
-  const user = getUserByEmail(email);
+  const user = await getUserByEmail(email);
   if (!user || !verifyPassword(password, user.passwordHash)) return res.status(401).json({ error: "Invalid email or password" });
   return res.json({ token: signToken(user), user: { id: user.id, email: user.email, name: user.name } });
 });
@@ -269,9 +269,9 @@ app.get("/api/auth/oauth/:provider/callback", async (req, res) => {
   try {
     const redirectUri = `${req.protocol}://${req.get("host")}/api/auth/oauth/${provider}/callback`;
     const identity = await exchangeOAuthCode(provider, code, redirectUri);
-    let user = getUserByEmail(identity.email);
+    let user = await getUserByEmail(identity.email);
     if (!user) {
-      user = createUser(identity.email, identity.name, hashPassword(randomUUID() + randomUUID()), true);
+      user = await createUser(identity.email, identity.name, hashPassword(randomUUID() + randomUUID()), true);
     }
     const params = new URLSearchParams({ token: signToken(user) });
     if (provider === "github" && identity.accessToken) params.set("gh_token", identity.accessToken);
@@ -282,15 +282,15 @@ app.get("/api/auth/oauth/:provider/callback", async (req, res) => {
   }
 });
 
-app.get("/api/auth/me", requireAuth, (req: AuthenticatedRequest, res) => {
-  const user = getUserByEmail(req.userEmail ?? "");
+app.get("/api/auth/me", requireAuth, async (req: AuthenticatedRequest, res) => {
+  const user = await getUserByEmail(req.userEmail ?? "");
   return res.json({ user: user ? { id: user.id, email: user.email, name: user.name } : null });
 });
 
 /* ------------------------------- keys ------------------------------- */
-app.post("/api/keys/generate", requireAuth, rateLimit(20), (req: AuthenticatedRequest, res) => {
+app.post("/api/keys/generate", requireAuth, rateLimit(20), async (req: AuthenticatedRequest, res) => {
   const projectName = typeof req.body?.projectName === "string" ? req.body.projectName : "unnamed-project";
-  const { auditKey: row, secret } = generateAuditKey(projectName, req.userId ?? null);
+  const { auditKey: row, secret } = await generateAuditKey(projectName, req.userId ?? null);
   const serverUrl = `http://127.0.0.1:${PORT}`;
   res.status(201).json({
     id: row.id,
@@ -306,19 +306,19 @@ app.post("/api/keys/generate", requireAuth, rateLimit(20), (req: AuthenticatedRe
   });
 });
 
-app.get("/api/keys", requireAuth, (req: AuthenticatedRequest, res) => {
-  res.json({ keys: listKeysForUser(req.userId ?? null) });
+app.get("/api/keys", requireAuth, async (req: AuthenticatedRequest, res) => {
+  res.json({ keys: await listKeysForUser(req.userId ?? null) });
 });
 
-app.delete("/api/keys/:keyId", requireAuth, (req: AuthenticatedRequest, res) => {
-  const ok = deleteKeyForUser(String(req.params.keyId), req.userId ?? "");
+app.delete("/api/keys/:keyId", requireAuth, async (req: AuthenticatedRequest, res) => {
+  const ok = await deleteKeyForUser(String(req.params.keyId), req.userId ?? "");
   if (!ok) return res.status(404).json({ error: "Key not found (or not yours to delete)" });
   return res.json({ deleted: true });
 });
 
-app.post("/api/agent/handshake", (req, res) => {
+app.post("/api/agent/handshake", async (req, res) => {
   const secret = req.header("x-debughunter-key") || "";
-  const row = secret ? getKeyBySecret(secret) : null;
+  const row = secret ? await getKeyBySecret(secret) : null;
   if (!row || row.status !== "READY") {
     return res.status(403).json({ error: "API Key invalid or already expired" });
   }
@@ -327,7 +327,7 @@ app.post("/api/agent/handshake", (req, res) => {
     return res.status(400).json({ error: "Missing baseUrl" });
   }
   // Lock immediately so the key cannot be used concurrently.
-  setKeyStatus(row.id, "SCANNING");
+  await setKeyStatus(row.id, "SCANNING");
   const scan: ScanState = {
     keyId: row.id, status: "SCANNING", steps: freshSteps(), logs: [], report: null,
   };
@@ -342,9 +342,9 @@ app.post("/api/agent/handshake", (req, res) => {
  * fetch the target — we only run AI analysis over the supplied evidence,
  * seal the report, and burn the key.
  */
-app.post("/api/agent/local-results", (req, res) => {
+app.post("/api/agent/local-results", async (req, res) => {
   const secret = req.header("x-debughunter-key") || "";
-  const row = secret ? getKeyBySecret(secret) : null;
+  const row = secret ? await getKeyBySecret(secret) : null;
   if (!row || row.status !== "READY") {
     return res.status(403).json({ error: "API Key invalid or already expired" });
   }
@@ -372,7 +372,7 @@ app.post("/api/agent/local-results", (req, res) => {
     middlewares: Array.isArray(r.middlewares) ? (r.middlewares as unknown[]).map(String).slice(0, 10) : [],
   })) : [];
 
-  setKeyStatus(row.id, "SCANNING");
+  await setKeyStatus(row.id, "SCANNING");
   const scan: ScanState = { keyId: row.id, status: "SCANNING", steps: freshSteps(), logs: [], report: null };
   scans.set(row.id, scan);
   void withScanSlot(scan, async () => {
@@ -395,8 +395,8 @@ app.post("/api/agent/local-results", (req, res) => {
         passedChecks, checksRun, aiProvider: `${ai.aiProvider} · probes ran in SDK Local Mode`,
         createdAt: new Date().toISOString(),
       };
-      saveReport(report);
-      setKeyStatus(row.id, "EXPIRED", new Date().toISOString());
+      await saveReport(report);
+      await setKeyStatus(row.id, "EXPIRED", new Date().toISOString());
       scan.status = "EXPIRED";
       scan.report = report;
       completeStep(scan, "ai_synthesis", `${ai.vulnerabilities.length} finding(s) with patches`);
@@ -407,7 +407,7 @@ app.post("/api/agent/local-results", (req, res) => {
       const msg = err instanceof Error ? err.message : String(err);
       scan.error = msg;
       scan.status = "READY";
-      setKeyStatus(row.id, "READY");
+      await setKeyStatus(row.id, "READY");
       log("crit", `local-results analysis failed: ${msg}`);
     }
   });
@@ -432,8 +432,8 @@ async function finalizeAiReport(keyId: string, scan: ScanState, opts: {
     aiProvider: opts.providerSuffix ? `${ai.aiProvider} · ${opts.providerSuffix}` : ai.aiProvider,
     createdAt: new Date().toISOString(),
   };
-  saveReport(report);
-  setKeyStatus(keyId, "EXPIRED", new Date().toISOString());
+  await saveReport(report);
+  await setKeyStatus(keyId, "EXPIRED", new Date().toISOString());
   scan.status = "EXPIRED";
   scan.report = report;
   completeStep(scan, "ai_synthesis", `${ai.vulnerabilities.length} finding(s) with patches`);
@@ -477,10 +477,10 @@ async function runExternalScan(keyId: string, targetUrl: string, opts: { routes?
     log("crit", `external scan failed: ${msg}`);
     if (opts.verifyOf) {
       // Target unreachable etc. — refund the one free verify by removing the key row.
-      deleteKeyInternal(keyId);
+      await deleteKeyInternal(keyId);
       log("warn", "verify key removed (free verify not consumed — target was not scannable)");
     } else {
-      setKeyStatus(keyId, "READY");
+      await setKeyStatus(keyId, "READY");
     }
     killDemoChild(keyId);
   }
@@ -504,8 +504,8 @@ app.post("/api/scans/external", requireAuth, rateLimit(10), async (req: Authenti
   }
   const projectName = typeof req.body?.projectName === "string" && req.body.projectName.trim()
     ? req.body.projectName : `${parsed.hostname} (external DAST)`;
-  const { auditKey: row, secret } = generateAuditKey(projectName, req.userId ?? null);
-  setKeyStatus(row.id, "SCANNING");
+  const { auditKey: row, secret } = await generateAuditKey(projectName, req.userId ?? null);
+  await setKeyStatus(row.id, "SCANNING");
   scans.set(row.id, { keyId: row.id, status: "SCANNING", steps: freshSteps(), logs: [], report: null });
   void withScanSlot(scans.get(row.id), () => runExternalScan(row.id, parsed.toString(), {}));
   return res.status(202).json({ keyId: row.id, key: secret, keyMasked: maskKey(secret), status: "SCANNING" as KeyStatus, targetUrl: parsed.toString() });
@@ -516,27 +516,27 @@ app.post("/api/scans/external", requireAuth, rateLimit(10), async (req: Authenti
  * the test types that originally failed and reports what is now FIXED vs
  * STILL PRESENT (frontend compares the two reports).
  */
-app.post("/api/scans/:keyId/verify", requireAuth, rateLimit(10), (req: AuthenticatedRequest, res) => {
+app.post("/api/scans/:keyId/verify", requireAuth, rateLimit(10), async (req: AuthenticatedRequest, res) => {
   const originalId = String(req.params.keyId);
-  const original = getKeyById(originalId);
+  const original = await getKeyById(originalId);
   if (!original) return res.status(404).json({ error: "Original key not found" });
   if (original.userId && original.userId !== req.userId) return res.status(403).json({ error: "Forbidden: this scan belongs to another user" });
-  const report = getReportByKeyId(originalId);
+  const report = await getReportByKeyId(originalId);
   if (!report) return res.status(400).json({ error: "Original scan has no completed report to verify against" });
-  if (getKeyByVerifyOf(originalId)) return res.status(409).json({ error: "The free verify re-scan for this audit was already used" });
+  if (await getKeyByVerifyOf(originalId)) return res.status(409).json({ error: "The free verify re-scan for this audit was already used" });
   const onlyTypes = [...new Set(report.vulnerabilities.map((v) => (v as { type?: string }).type).filter(Boolean) as string[])];
-  const { auditKey: row, secret } = generateAuditKey(`${original.projectName} (verify fix)`, req.userId ?? null, originalId);
-  setKeyStatus(row.id, "SCANNING");
+  const { auditKey: row, secret } = await generateAuditKey(`${original.projectName} (verify fix)`, req.userId ?? null, originalId);
+  await setKeyStatus(row.id, "SCANNING");
   scans.set(row.id, { keyId: row.id, status: "SCANNING", steps: freshSteps(), logs: [], report: null });
   void withScanSlot(scans.get(row.id), () => runExternalScan(row.id, report.targetUrl, { routes: report.discoveredEndpoints, onlyTypes, verifyOf: originalId, providerSuffix: "verify-fix re-scan" }));
   return res.status(202).json({ keyId: row.id, key: secret, verifyOf: originalId, onlyTypes, targetUrl: report.targetUrl, status: "SCANNING" as KeyStatus });
 });
 
 /** Dynamic trust badge — public SVG, safe to embed anywhere. */
-app.get("/api/badge/:keyId.svg", (req, res) => {
+app.get("/api/badge/:keyId.svg", async (req, res) => {
   const keyId = String(req.params.keyId);
-  const key = getKeyById(keyId);
-  const report = key ? getReportByKeyId(keyId) : null;
+  const key = await getKeyById(keyId);
+  const report = key ? await getReportByKeyId(keyId) : null;
   let right = "NOT SCANNED", color = "#64748B";
   if (report) {
     if (report.securityScore >= 80) { right = `VERIFIED SECURE ${report.securityScore}/100`; color = "#10B981"; }
@@ -612,9 +612,9 @@ app.post("/api/github/pr", requireAuth, rateLimit(10), async (req: Authenticated
   }
 });
 
-app.get("/api/scans/:keyId/status", (req, res) => {
+app.get("/api/scans/:keyId/status", async (req, res) => {
   const keyId = req.params.keyId;
-  const row = getKeyById(keyId);
+  const row = await getKeyById(keyId);
   if (!row) {
     // A failed verify removes its key row (free re-scan refunded) — still
     // surface the recorded error from the in-memory scan instead of a 404.
@@ -626,11 +626,11 @@ app.get("/api/scans/:keyId/status", (req, res) => {
   }
   // Ownership isolation: owned keys are only visible to their owner.
   // Legacy pre-auth keys (user_id NULL) stay visible to any signed-in user.
-  if (row.userId && getBearerUserId(req) !== row.userId) {
+  if (row.userId && await getBearerUserId(req) !== row.userId) {
     return res.status(403).json({ error: "Forbidden: this scan belongs to another user" });
   }
   const live = scans.get(keyId);
-  const report = getReportByKeyId(keyId);
+  const report = await getReportByKeyId(keyId);
   if (live) {
     return res.json({
       keyId, status: row.status, keyMasked: maskHint(row.keyHint), projectName: row.projectName,
@@ -648,13 +648,13 @@ app.get("/api/scans/:keyId/status", (req, res) => {
   });
 });
 
-app.get("/api/reports/:reportId", (req, res) => {
+app.get("/api/reports/:reportId", async (req, res) => {
   // reportId may be a report id or a key id (frontend routes use keyId)
-  const key = getKeyById(req.params.reportId);
-  if (key?.userId && getBearerUserId(req) !== key.userId) {
+  const key = await getKeyById(req.params.reportId);
+  if (key?.userId && await getBearerUserId(req) !== key.userId) {
     return res.status(403).json({ error: "Forbidden: this report belongs to another user" });
   }
-  const byKey = getReportByKeyId(req.params.reportId);
+  const byKey = await getReportByKeyId(req.params.reportId);
   if (byKey) return res.json({ report: byKey });
   return res.status(404).json({ error: "Report not found" });
 });
@@ -692,8 +692,8 @@ async function runPassiveScanForKey(keyId: string, targetUrl: string): Promise<v
       aiProvider: "passive headers-only audit (single GET — no active probes sent)",
       createdAt: new Date().toISOString(),
     };
-    saveReport(report);
-    setKeyStatus(keyId, "EXPIRED", new Date().toISOString());
+    await saveReport(report);
+    await setKeyStatus(keyId, "EXPIRED", new Date().toISOString());
     scan.status = "EXPIRED";
     scan.report = report;
     completeStep(scan, "ai_synthesis", `${result.vulnerabilities.length} header finding(s)`);
@@ -704,7 +704,7 @@ async function runPassiveScanForKey(keyId: string, targetUrl: string): Promise<v
     const msg = err instanceof Error ? err.message : String(err);
     scan.error = msg;
     scan.status = "READY";
-    setKeyStatus(keyId, "READY");
+    await setKeyStatus(keyId, "READY");
     log("crit", `passive audit failed: ${msg}`);
   }
 }
@@ -714,15 +714,15 @@ async function runPassiveScanForKey(keyId: string, targetUrl: string): Promise<v
  * makes exactly one GET request, scores response headers/cookies only.
  * No brute-force, injection or access-control probes are ever sent here.
  */
-app.post("/api/scans/passive", requireAuth, (req: AuthenticatedRequest, res) => {
+app.post("/api/scans/passive", requireAuth, async (req: AuthenticatedRequest, res) => {
   const targetUrl = typeof req.body?.targetUrl === "string" ? req.body.targetUrl.trim() : "";
   let parsed: URL;
   try { parsed = new URL(targetUrl); } catch { return res.status(400).json({ error: "Invalid targetUrl" }); }
   if (!["http:", "https:"].includes(parsed.protocol)) return res.status(400).json({ error: "Only http/https URLs are supported" });
   const projectName = typeof req.body?.projectName === "string" && req.body.projectName.trim()
     ? req.body.projectName : `${parsed.hostname} (passive audit)`;
-  const { auditKey: row, secret } = generateAuditKey(projectName, req.userId ?? null);
-  setKeyStatus(row.id, "SCANNING");
+  const { auditKey: row, secret } = await generateAuditKey(projectName, req.userId ?? null);
+  await setKeyStatus(row.id, "SCANNING");
   scans.set(row.id, { keyId: row.id, status: "SCANNING", steps: freshSteps(), logs: [], report: null });
   void withScanSlot(scans.get(row.id), () => runPassiveScanForKey(row.id, parsed.toString()));
   return res.status(202).json({ keyId: row.id, key: secret, keyMasked: maskKey(secret), status: "SCANNING" as KeyStatus, targetUrl: parsed.toString() });
@@ -736,7 +736,7 @@ app.post("/api/scans/passive", requireAuth, (req: AuthenticatedRequest, res) => 
 app.post("/api/demo/run-scan", requireAuth, async (req: AuthenticatedRequest, res) => {
   const projectName = typeof req.body?.projectName === "string" && req.body.projectName.trim()
     ? req.body.projectName : "demo-vulnerable-app";
-  const { auditKey: row, secret } = generateAuditKey(projectName, req.userId ?? null);
+  const { auditKey: row, secret } = await generateAuditKey(projectName, req.userId ?? null);
   const port = await findFreePort(Math.max(4200, PORT + 100));
   const here = dirname(fileURLToPath(import.meta.url));
   const root = join(here, "..", "..");
@@ -780,7 +780,7 @@ app.post("/api/demo/run-scan", requireAuth, async (req: AuthenticatedRequest, re
  * sent as `x-webhook-signature: sha256=<hex>` (bare hex also accepted).
  * Idempotent via provider event id (header x-webhook-id or body.id).
  */
-app.post("/api/webhooks/payments", (req: AuthenticatedRequest, res) => {
+app.post("/api/webhooks/payments", async (req: AuthenticatedRequest, res) => {
   const secret = process.env.PAYMENTS_WEBHOOK_SECRET || "";
   const raw: Buffer = (req as AuthenticatedRequest & { rawBody?: Buffer }).rawBody ?? Buffer.from(JSON.stringify(req.body ?? {}));
   if (!secret) {
@@ -801,7 +801,7 @@ app.post("/api/webhooks/payments", (req: AuthenticatedRequest, res) => {
   const meta = (body.meta ?? {}) as Record<string, any>;
   const custom = (meta.custom_data ?? data.custom_data ?? body.custom_data ?? body.metadata ?? {}) as Record<string, any>;
   const eventId = String(req.header("x-webhook-id") || req.header("x-event-id") || body.id || meta.event_id || body.event_id || body.eventId || data.id || createHmac("sha256", raw.toString()).digest("hex").slice(0, 32));
-  if (!claimPaymentEvent(eventId, body)) {
+  if (!await claimPaymentEvent(eventId, body)) {
     return res.json({ received: true, duplicate: true });
   }
   const attrs = (data.attributes ?? {}) as Record<string, any>;
@@ -811,11 +811,11 @@ app.post("/api/webhooks/payments", (req: AuthenticatedRequest, res) => {
   const email = typeof emailRaw === "string" ? emailRaw.toLowerCase() : null;
   const userIdRaw = body.userId || custom.userId || custom.user_id || data.userId;
   let userId: string | null = typeof userIdRaw === "string" ? userIdRaw : null;
-  if (!userId && email) userId = getUserByEmail(email)?.id ?? null;
+  if (!userId && email) userId = (await getUserByEmail(email))?.id ?? null;
   const projectName = typeof (body.projectName || custom.projectName) === "string" && String(body.projectName || custom.projectName).trim() ? String(body.projectName || custom.projectName) : "paid-scan";
   const keyIds: string[] = [];
   for (let i = 0; i < count; i++) {
-    const { auditKey } = generateAuditKey(projectName, userId);
+    const { auditKey } = await generateAuditKey(projectName, userId);
     keyIds.push(auditKey.id);
   }
   console.log(`[webhook] payment ${(eventId).slice(0, 12)}… → minted ${count} READY key(s) for user ${userId ?? email ?? "unassigned"}`);
@@ -869,6 +869,8 @@ async function waitForHealth(port: number, timeoutMs: number): Promise<boolean> 
   }
   return false;
 }
+
+await initDb();
 
 app.listen(PORT, () => {
   console.log(`[debughunter-backend] listening on http://127.0.0.1:${PORT}`);

@@ -62,7 +62,7 @@ export interface AuthenticatedRequest extends Request {
   userEmail?: string;
 }
 
-export function getBearerUserId(req: Request): string | null {
+export async function getBearerUserId(req: Request): Promise<string | null> {
   const header = req.header("authorization") || "";
   const token = header.startsWith("Bearer ") ? header.slice(7) : "";
   if (token) {
@@ -73,14 +73,14 @@ export function getBearerUserId(req: Request): string | null {
   // `x-debughunter-token: <DEBUGHUNTER_CI_TOKEN>` mapped to a service user.
   const ciToken = process.env.DEBUGHUNTER_CI_TOKEN || "";
   if (ciToken && req.header("x-debughunter-token") === ciToken) {
-    return getOrCreateCiUser().id;
+    return (await getOrCreateCiUser()).id;
   }
   return null;
 }
 
 /** Returns the DB user for a valid bearer token, else null. */
-export function getBearerUser(req: Request): UserRow | null {
-  const id = getBearerUserId(req);
+export async function getBearerUser(req: Request): Promise<UserRow | null> {
+  const id = await getBearerUserId(req);
   return id ? getUserById(id) : null;
 }
 
@@ -138,8 +138,8 @@ export async function exchangeOAuthCode(provider: OAuthProvider, code: string, r
   return { email: info.email, name: info.name ?? null, providerUserId: info.sub };
 }
 
-export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
-  const user = getBearerUser(req);
+export async function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> {
+  const user = await getBearerUser(req);
   if (!user) {
     res.status(401).json({ error: "Authentication required" });
     return;
