@@ -123,6 +123,7 @@ service hosts everything (API + UI on the same origin).
 - `marketing/LAUNCH_POST_UZ.md` — Telegram/LinkedIn (O‘zbek) tayyor matnlar
 - `marketing/LAUNCH_POST_EN.md` — Product Hunt / Show HN / Reddit (English)
 - `marketing/DEMO_VIDEO_SCRIPT.md` — 60s demo video ssenariysi; jonli oqim skrinshotlari `marketing/demo-screenshots/`
+- `marketing/BETA_TESTER_PACK.md` — beta tester taklif matnlari (UZ/EN), 5 daqiqalik sinov qadamlari va fikr yig‘ish jadvali
 
 ## Verify
 
