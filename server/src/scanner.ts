@@ -37,7 +37,7 @@ function fillParams(path: string, value = "1"): string {
   return path.replace(/\{[^}]+\}/g, value).replace(/:[A-Za-z_][\w-]*/g, value).replace(/\*/g, value);
 }
 
-const STACK_RE = /at\s+[\w.<anonymous>]+\s*\([^)]*:\d+:\d+\)|node_modules|Traceback \(most recent call last\)|File "[^"]+", line \d+/;
+const STACK_RE = /at\s+[\w.<anonymous>]+\s*\([^)]*:\d+:\d+\)|node_modules|Traceback \(most recent call last\)|File "[^"]+", line \d+|Stack Trace:|System\.Web|HttpException|at System\.\w/;
 const JWT_RE = /eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}/g;
 const JWT_DICTIONARY = ["secret", "jwtsecret", "jwt_secret", "mysecret", "mysecret123", "secret123", "changeme", "change-me", "password", "password123", "demo", "test", "supersecret", "super-secret", "key", "token", "debug", "dev", "development", "default", "letmein", "admin", "hunter2", "s3cr3t", "your-256-bit-secret", "this-is-a-secret", "1234567890", "qwerty"];
 
