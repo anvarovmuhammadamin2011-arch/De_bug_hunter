@@ -68,6 +68,8 @@ export interface Vulnerability {
   endpoint: string;
   method: string;
   cwe: string;
+  /** confirmed = live HTTP probe evidence · potential = static code pattern · demo = intentional demo/fixture (not scored) */
+  confidence?: "confirmed" | "potential" | "demo";
   attackVector: string;
   evidence: Evidence;
   businessImpact: string;
@@ -173,10 +175,11 @@ export const api = {
   githubRepos: () =>
     req<{ repos: GithubRepo[]; count: number }>("/api/github/repos"),
   // "Loyihani tekshirish": full audit of a GitHub repo, run entirely
-  // server-side (static source analysis + live-site header audit if deployed).
-  githubScan: (fullName: string) =>
+  // server-side (static source analysis + full live DAST when a live URL is
+  // available — repo homepage or the user-supplied one).
+  githubScan: (fullName: string, liveUrl?: string) =>
     req<{ keyId: string; status: KeyStatus; statusUrl: string; targetUrl: string }>("/api/github/scan", {
-      method: "POST", body: JSON.stringify({ fullName }),
+      method: "POST", body: JSON.stringify({ fullName, liveUrl: liveUrl || undefined }),
     }),
   passiveScan: (targetUrl: string) =>
     req<{ keyId: string; key: string; keyMasked: string; status: KeyStatus; targetUrl: string }>("/api/scans/passive", {

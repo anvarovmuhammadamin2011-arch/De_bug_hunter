@@ -10,9 +10,15 @@ import { getOrCreateCiUser, getUserByCiTokenHash, getUserById, hashKey, type Use
 // index.ts also loads .env, but imports evaluate first — load here so
 // AUTH_SECRET from .env is honoured when this module initializes.
 try { process.loadEnvFile(); } catch { /* .env optional */ }
-const AUTH_SECRET = process.env.AUTH_SECRET || "dev-only-change-me-in-production";
-if (!process.env.AUTH_SECRET) {
-  console.warn("[auth] AUTH_SECRET is not set — using dev fallback secret. Set AUTH_SECRET in production!");
+const configuredAuthSecret = process.env.AUTH_SECRET;
+if (!configuredAuthSecret && process.env.NODE_ENV === "production") {
+  // Fail closed: a production deployment must never sign tokens / encrypt
+  // OAuth tokens with a publicly known fallback secret.
+  throw new Error("[auth] AUTH_SECRET is required in production — refusing to start with the dev fallback secret.");
+}
+const AUTH_SECRET = configuredAuthSecret || "dev-only-change-me-in-production";
+if (!configuredAuthSecret) {
+  console.warn("[auth] AUTH_SECRET is not set — using dev-only fallback secret. Set AUTH_SECRET in production!");
 }
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 

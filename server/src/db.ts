@@ -254,7 +254,12 @@ export interface KeyListItem extends Omit<AuditKeyRow, "key" | "keyHint"> {
 function keyRowToListItem(r: Row): KeyListItem {
   const k = rowToKey(r);
   let vulnCount: number | null = null;
-  try { vulnCount = r.vulns ? (JSON.parse(r.vulns as string) as unknown[]).length : null; } catch { vulnCount = null; }
+  try {
+    // Intentional demo/fixture findings are stored for transparency but are
+    // not real risk, so list counts exclude them (matches report score).
+    const list = r.vulns ? (JSON.parse(r.vulns as string) as Array<{ confidence?: string }>) : null;
+    vulnCount = list ? list.filter((v) => v?.confidence !== "demo").length : null;
+  } catch { vulnCount = null; }
   return {
     id: k.id, userId: k.userId, verifyOf: k.verifyOf, projectName: k.projectName, status: k.status, createdAt: k.createdAt, usedAt: k.usedAt,
     keyMasked: maskHint(k.keyHint),

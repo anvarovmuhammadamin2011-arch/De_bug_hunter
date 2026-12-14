@@ -609,6 +609,7 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
   const [ghLoading, setGhLoading] = useState(false);
   const [ghFilter, setGhFilter] = useState("");
   const [ghBusyRepo, setGhBusyRepo] = useState<string | null>(null);
+  const [ghLiveUrls, setGhLiveUrls] = useState<Record<string, string>>({});
   const ghConnected = Boolean((user as { githubConnected?: boolean } | null)?.githubConnected);
   const termRef = useRef<HTMLDivElement>(null);
 
@@ -755,17 +756,19 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
 
   // "Mening loyihalarim" → "Loyihani tekshirish": to'liq tekshiruv shu
   // ilovaning o'zida bajariladi — kalit olish, SDK qo'shish, clone qilish
-  // kerak emas. Server GitHub'dagi kodni statik tahlil qiladi (+ jonli sayt
-  // bo'lsa, sarlavhalarni ham); natija monitor/hisobotda chiqadi.
+  // kerak emas. Server GitHub'dagi kodni statik tahlil qiladi; jonli URL
+  // (repo homepage yoki foydalanuvchi kiritgan) bo'lsa to'liq DAST ham
+  // ishlaydi — natija monitor/hisobotda chiqadi.
   const scanRepoFull = async (repo: GithubRepo) => {
     setGhBusyRepo(repo.fullName);
     try {
-      const r = await api.githubScan(repo.fullName);
+      const liveUrl = (ghLiveUrls[repo.fullName] ?? repo.homepage ?? "").trim();
+      const r = await api.githubScan(repo.fullName, liveUrl || undefined);
       setGenerated(null);
       setActiveKeyId(r.keyId);
       setScan(null);
       setProject(repo.name);
-      toast(`To'liq tekshiruv boshlandi: ${repo.fullName} — monitor'da kuzating`);
+      toast(`To'liq tekshiruv boshlandi: ${repo.fullName}${liveUrl ? " + jonli DAST" : " (faqat statik kod)"} — monitor'da kuzating`);
       await loadKeys();
       requestAnimationFrame(() => document.querySelector(".dh-monitor-anchor")?.scrollIntoView({ behavior: "smooth", block: "start" }));
     } catch (e) {
@@ -982,12 +985,23 @@ x-webhook-id: evt_… (idempotent)
                                   {repo.archived && <span className="font-semibold text-amber-600">archived</span>}
                                 </div>
                                 {repo.homepage && <div className="mt-1.5 font-mono text-[11px] text-[#2563EB] truncate" title={repo.homepage}>{repo.homepage}</div>}
-                                <div className="mt-3 flex flex-wrap gap-2">
+                                <div className="mt-3">
+                                  <label className="block">
+                                    <span className="text-[10px] font-bold tracking-wide text-[#94A3B8]">JONLI URL — IXTIYORIY (bo'lsa to'liq DAST ishlaydi)</span>
+                                    <input
+                                      value={ghLiveUrls[repo.fullName] ?? repo.homepage ?? ""}
+                                      onChange={(e) => setGhLiveUrls((prev) => ({ ...prev, [repo.fullName]: e.target.value }))}
+                                      placeholder="https://my-app.onrender.com"
+                                      className="mt-1 w-full font-mono text-[11px] bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg px-2.5 py-2 outline-none focus:border-[#2563EB] focus:bg-white"
+                                    />
+                                  </label>
+                                </div>
+                                <div className="mt-2 flex flex-wrap gap-2">
                                   <button onClick={() => void scanRepoFull(repo)} disabled={ghBusyRepo === repo.fullName} className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white disabled:opacity-40">
                                     {ghBusyRepo === repo.fullName ? <LoaderCircle size={13} className="animate-spin" /> : <Play size={13} />} Loyihani tekshirish
                                   </button>
                                 </div>
-                                <p className="mt-2 text-[11px] leading-relaxed text-[#94A3B8]">Tugma bosilsa GitHub'dagi kod shu ilovaning o'zida to'liq tekshiriladi (maxfiy kalitlar, SQLi/XSS/SSRF naqshlari, JWT, CORS, zaif dependency'lar){repo.homepage ? " va jonli saytingiz sarlavhalari" : ""} — clone/SDK/kalit kerak emas, natija pastdagi monitor va hisobotda chiqadi.</p>
+                                <p className="mt-2 text-[11px] leading-relaxed text-[#94A3B8]">Kod GitHub'dan statik tekshiriladi (maxfiy kalitlar, SQLi/XSS/SSRF naqshlari, JWT, CORS, zaif dependency'lar). Jonli URL kiritilgan bo'lsa — crawl + real HTTP probe'lar (auth, rate-limit, SQLi/XSS, JWT, headers) ham bajariladi. Clone/SDK/kalit kerak emas, natija pastdagi monitor va hisobotda chiqadi.</p>
                               </div>
                             ))}
                           </div>
@@ -1141,7 +1155,7 @@ x-webhook-id: evt_… (idempotent)
                     )}
                     {scan?.status === "EXPIRED" && scan.report && (
                       <div className="px-5 sm:px-6 py-4 bg-emerald-50 border-t border-emerald-100 flex flex-col sm:flex-row items-center justify-between gap-3 fade-up">
-                        <div className="text-sm"><b>Scan complete.</b> <span className="text-[#475569]">{scan.report.vulnerabilities.length} vulnerabilities · score {scan.report.securityScore}/100 · AI: {scan.report.aiProvider}.</span></div>
+                        <div className="text-sm"><b>Scan complete.</b> <span className="text-[#475569]">{scan.report.vulnerabilities.filter((v) => v.confidence !== "demo").length} real vulnerabilities{scan.report.vulnerabilities.some((v) => v.confidence === "demo") ? ` (+${scan.report.vulnerabilities.filter((v) => v.confidence === "demo").length} intentional demo)` : ""} · score {scan.report.securityScore}/100 · AI: {scan.report.aiProvider}.</span></div>
                         <button onClick={() => go(`/report/${scan.keyId}`)} className="inline-flex items-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold px-5 py-3 rounded-xl shrink-0 transition-colors">View AI Security Report <ArrowRight size={16} /></button>
                       </div>
                     )}
@@ -1208,7 +1222,10 @@ function Report({ keyId, go, toast, user, onLogout }: { keyId: string; go: (p: s
   }, [keyId, user]);
 
   const report = scan?.report ?? null;
-  const findings = useMemo(() => report?.vulnerabilities ?? [], [report]);
+  const allFindings = useMemo(() => report?.vulnerabilities ?? [], [report]);
+  // Intentional demo/fixture findings are shown separately and never counted/fixed as real risk.
+  const findings = useMemo(() => allFindings.filter((f) => f.confidence !== "demo"), [allFindings]);
+  const demoFindings = useMemo(() => allFindings.filter((f) => f.confidence === "demo"), [allFindings]);
   const counts = useMemo(() => ({
     CRITICAL: findings.filter((f) => f.severity === "CRITICAL").length,
     HIGH: findings.filter((f) => f.severity === "HIGH").length,
@@ -1362,7 +1379,7 @@ function Report({ keyId, go, toast, user, onLogout }: { keyId: string; go: (p: s
               </div>
               <p className="mt-1 text-sm text-[#475569]">AI Security Report · {formatDate(report.createdAt)} · target <span className="font-mono">{report.targetUrl}</span></p>
               <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 font-mono text-xs text-[#94A3B8]">
-                <span>key: {scan.keyMasked}</span><span>{report.discoveredEndpoints.length} routes</span><span>{report.checksRun} checks run</span><span>AI: {report.aiProvider}</span>
+                <span>key: {scan.keyMasked}</span><span>{report.discoveredEndpoints.length} routes</span><span>{report.checksRun} check groups run</span><span>AI: {report.aiProvider}</span>
               </div>
               <div className={`mt-2.5 text-sm font-bold ${verdictTone}`}>Overall score {report.securityScore} / 100 — {verdict}</div>
               {findings.length > 0 && (
@@ -1529,7 +1546,7 @@ function Report({ keyId, go, toast, user, onLogout }: { keyId: string; go: (p: s
           <div className="mt-5 bg-white border border-emerald-200 rounded-2xl p-8 text-center fade-up">
             <CircleCheck size={36} className="mx-auto text-emerald-500" />
             <h2 className="mt-3 text-xl font-extrabold">No vulnerabilities detected</h2>
-            <p className="mt-1.5 text-sm text-[#475569] max-w-md mx-auto">All {report.checksRun} live probe checks passed against {report.targetUrl}. The SDK-probed app held up — nice work. (Score {report.securityScore}/100.)</p>
+            <p className="mt-1.5 text-sm text-[#475569] max-w-md mx-auto">All {report.checksRun} check groups passed against {report.targetUrl}. {demoFindings.length > 0 ? `No real vulnerabilities found — ${demoFindings.length} intentional demo/fixture finding(s) are listed below and excluded from the score.` : report.aiProvider.includes("static") ? "Static source audit found no issues in the scanned code." : "The probed app held up — nice work."} (Score {report.securityScore}/100.)</p>
           </div>
         ) : (
           <div className="mt-5 grid lg:grid-cols-[380px_1fr] gap-5 items-start pb-4">
@@ -1557,6 +1574,8 @@ function Report({ keyId, go, toast, user, onLogout }: { keyId: string; go: (p: s
                     <button key={v.ref} onClick={() => { setSelectedRef(v.ref); setFixTab("patch"); }} className={`w-full text-left px-4 py-3.5 border-b border-[#F1F5F9] border-l-4 last:border-b-0 transition-colors ${s.border} ${active ? "bg-[#EFF6FF]" : "hover:bg-[#F8FAFC]"}`}>
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className={`text-[10px] font-extrabold tracking-wide px-1.5 py-0.5 rounded border ${s.badge}`}>[{v.severity}]</span>
+                        {v.confidence === "potential" && <span className="text-[9px] font-extrabold tracking-wide px-1.5 py-0.5 rounded border bg-amber-50 border-amber-200 text-amber-700" title="Static code pattern — not verified by a live HTTP exploit">STATIC</span>}
+                        {v.confidence === "confirmed" && <span className="text-[9px] font-extrabold tracking-wide px-1.5 py-0.5 rounded border bg-emerald-50 border-emerald-200 text-emerald-700" title="Confirmed by a live HTTP probe">LIVE</span>}
                         <span className="font-mono text-[11px] text-[#94A3B8]">{v.method} {v.endpoint}</span>
                         {isFixed && <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded"><Check size={10} strokeWidth={3} /> FIXED</span>}
                       </div>
@@ -1574,6 +1593,8 @@ function Report({ keyId, go, toast, user, onLogout }: { keyId: string; go: (p: s
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className={`text-[11px] font-extrabold tracking-wide px-2 py-1 rounded-md border ${severityStyles[selected.severity].badge}`}>[{selected.severity}]</span>
+                      {selected.confidence === "potential" && <span className="text-[10px] font-extrabold tracking-wide px-2 py-1 rounded-md border bg-amber-50 border-amber-200 text-amber-700" title="Static code pattern — not verified by a live HTTP exploit">STATIC · not exploit-verified</span>}
+                      {selected.confidence === "confirmed" && <span className="text-[10px] font-extrabold tracking-wide px-2 py-1 rounded-md border bg-emerald-50 border-emerald-200 text-emerald-700" title="Confirmed by a live HTTP probe">LIVE PROBE</span>}
                       <span className="font-mono text-xs font-semibold text-[#2563EB] bg-[#EFF6FF] border border-[#BFDBFE] px-2 py-1 rounded-md">{selected.method} {selected.endpoint}</span>
                       <span className="font-mono text-xs text-[#94A3B8]">{selected.cwe}</span>
                     </div>
@@ -1623,9 +1644,25 @@ function Report({ keyId, go, toast, user, onLogout }: { keyId: string; go: (p: s
           </div>
         )}
 
-        <section className="bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
+        {demoFindings.length > 0 && (
+          <section className="mt-5 bg-white border border-dashed border-[#CBD5E1] rounded-2xl p-5 sm:p-6">
+            <h2 className="font-bold flex items-center gap-2 text-[#475569]"><FlaskConical size={17} className="text-[#2563EB]" /> Ataylab zaif demo/fixture topilmalari <span className="font-mono text-sm text-[#94A3B8]">({demoFindings.length})</span></h2>
+            <p className="mt-1.5 text-sm text-[#475569] leading-relaxed">Bu topilmalar repo ichidagi ataylab zaif qilib yozilgan demo/fixture fayllaridan (masalan <span className="font-mono text-xs">demo-vulnerable-app/</span>). Ular haqiqiy xavf emas — ballga qo'shilmadi va remediation ro'yxatiga kiritilmadi, faqat shaffoflik uchun ko'rsatilgan.</p>
+            <ul className="mt-3 space-y-2">
+              {demoFindings.map((v) => (
+                <li key={v.ref} className="flex flex-wrap items-center gap-2 text-sm">
+                  <span className={`text-[10px] font-extrabold tracking-wide px-1.5 py-0.5 rounded border ${severityStyles[v.severity].badge}`}>[{v.severity}]</span>
+                  <span className="font-semibold text-[#334155]">{v.title}</span>
+                  <span className="font-mono text-[11px] text-[#94A3B8]">{v.method} {v.endpoint}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        <section className="mt-5 bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
           <button onClick={() => setShowPassed((v) => !v)} className="w-full flex items-center justify-between px-5 sm:px-6 py-4 text-left" aria-expanded={showPassed}>
-            <span className="font-bold flex items-center gap-2"><CircleCheck size={18} className="text-emerald-500" /> Passed Checks <span className="font-mono text-sm text-[#94A3B8]">({report.passedChecks.length} of {report.checksRun} checks run)</span></span>
+            <span className="font-bold flex items-center gap-2"><CircleCheck size={18} className="text-emerald-500" /> Passed Checks <span className="font-mono text-sm text-[#94A3B8]">({report.passedChecks.length} passed · {report.checksRun} check groups run)</span></span>
             <ChevronDown size={18} className={`text-[#94A3B8] transition-transform ${showPassed ? "rotate-180" : ""}`} />
           </button>
           {showPassed && (

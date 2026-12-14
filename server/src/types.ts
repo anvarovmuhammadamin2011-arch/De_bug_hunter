@@ -36,11 +36,22 @@ export interface Evidence {
   detail?: string;
 }
 
+/**
+ * confirmed = observed by a live HTTP probe (runtime evidence)
+ * potential = static code pattern (not executed/verified against a running app)
+ * demo      = found inside an intentional demo/fixture/vulnerable-app folder; not real risk, excluded from score
+ */
+export type Confidence = "confirmed" | "potential" | "demo";
+
 export interface RawFinding {
   ref: string;
   type: "rate-limit" | "broken-access" | "sqli" | "headers" | "cors" | "hsts" | "discovery" | "xss" | "error-leak" | "jwt" | "cookie" | "fingerprint" | "ssrf" | "static-code";
   /** Optional concrete fix hint (used by the local analyst for static-code findings). */
   patchHint?: string;
+  /** Per-rule CWE id; falls back to the type default when omitted. */
+  cwe?: string;
+  /** How strongly the finding is verified (see Confidence). */
+  confidence?: Confidence;
   title: string;
   severity: Severity;
   method: string;
@@ -57,6 +68,7 @@ export interface Vulnerability {
   endpoint: string;
   method: string;
   cwe: string;
+  confidence?: Confidence;
   attackVector: string;
   evidence: Evidence;
   businessImpact: string;

@@ -682,6 +682,18 @@ app.get("/api/github/repos", requireAuth, rateLimit(10), async (req: Authenticat
 app.post("/api/github/scan", requireAuth, rateLimit(5), async (req: AuthenticatedRequest, res) => {
   const fullName = typeof req.body?.fullName === "string" ? req.body.fullName.trim() : "";
   if (!/^[\w.-]+\/[\w.-]+$/.test(fullName)) return res.status(400).json({ error: "fullName must look like owner/name" });
+  const liveUrlRaw = typeof req.body?.liveUrl === "string" ? req.body.liveUrl.trim() : "";
+  let liveUrl: string | undefined;
+  if (liveUrlRaw) {
+    try {
+      const u = new URL(liveUrlRaw);
+      if (!["http:", "https:"].includes(u.protocol)) return res.status(400).json({ error: "liveUrl must be an http(s) URL" });
+      liveUrl = u.toString();
+      await assertPublicTarget(liveUrl, envAllowsPrivateTargets());
+    } catch (e) {
+      return res.status(400).json({ error: e instanceof Error ? e.message : "Invalid liveUrl" });
+    }
+  }
   let token = req.header("x-github-token") || "";
   if (!token && req.userId) {
     const me = await getUserById(req.userId);
@@ -702,11 +714,11 @@ app.post("/api/github/scan", requireAuth, rateLimit(5), async (req: Authenticate
   const { auditKey: row } = await generateAuditKey(fullName, req.userId ?? null);
   const scan: ScanState = { keyId: row.id, status: "SCANNING", steps: freshSteps(), logs: [], report: null };
   scans.set(row.id, scan);
-  void withScanSlot(scan, () => runGitHubRepoScan(row.id, fullName, token));
-  return res.status(202).json({ keyId: row.id, status: "SCANNING" as KeyStatus, statusUrl: `/api/scans/${row.id}/status`, targetUrl: `https://github.com/${fullName}` });
+  void withScanSlot(scan, () => runGitHubRepoScan(row.id, fullName, token, liveUrl));
+  return res.status(202).json({ keyId: row.id, status: "SCANNING" as KeyStatus, statusUrl: `/api/scans/${row.id}/status`, targetUrl: liveUrl ?? `https://github.com/${fullName}` });
 });
 
-async function runGitHubRepoScan(keyId: string, fullName: string, token: string): Promise<void> {
+async function runGitHubRepoScan(keyId: string, fullName: string, token: string, liveUrl?: string): Promise<void> {
   const scan = scans.get(keyId);
   if (!scan) return;
   const log = logOf(scan);
@@ -716,39 +728,55 @@ async function runGitHubRepoScan(keyId: string, fullName: string, token: string)
     completeStep(scan, "handshake", "GitHub token verified · repo audit mode");
     setStep(scan, "mapping");
     const result = await scanGitHubRepo({ token, fullName, log });
-    completeStep(scan, "mapping", `${result.filesScanned} source file(s) · ${result.routes.length} route(s) mapped from source`);
+    completeStep(scan, "mapping", `${result.filesScanned} source file(s) · ${result.linesScanned} lines scanned · ${result.routes.length} route(s) mapped from source`);
     setStep(scan, "auth_probe");
     completeStep(scan, "auth_probe", "auth/JWT/secret patterns checked in source");
     setStep(scan, "access_probe");
     completeStep(scan, "access_probe", "admin-route & CORS checks done in source");
     setStep(scan, "injection_probe");
-    let extraVulnerabilities: ScanReportData["vulnerabilities"] = [];
-    let scoreCap: number | undefined;
-    let passedChecks = [...result.passedChecks];
-    let checksRun = result.checksRun;
-    if (result.homepage) {
+
+    // Live part: if the repo advertises a homepage (or the user supplied a live
+    // URL), run the real external DAST suite against it — crawl + probes — so
+    // findings are confirmed by actual HTTP evidence, not only code patterns.
+    let liveFindings: RawFinding[] = [];
+    let liveRoutes: DiscoveredRoute[] = [];
+    let livePassedChecks: string[] = [];
+    let liveChecks = 0;
+    let liveTarget: string | null = null;
+    const candidate = (liveUrl ?? result.homepage)?.trim() || null;
+    if (candidate) {
       try {
-        log("info", `live site found (${result.homepage}) — adding passive header audit of the deployed app…`);
-        const passive = await passiveHeaderAudit(result.homepage, envAllowsPrivateTargets());
-        extraVulnerabilities = passive.vulnerabilities;
-        scoreCap = passive.securityScore;
-        passedChecks = [...new Set([...passedChecks, ...passive.passedChecks])];
-        checksRun += passive.checksRun;
-        log(passive.vulnerabilities.length ? "warn" : "ok", `live-site header audit done: ${passive.vulnerabilities.length} finding(s), score cap ${passive.securityScore}/100`);
+        await assertPublicTarget(candidate, envAllowsPrivateTargets());
+        liveTarget = candidate;
+        log("info", `live site found (${candidate}) — running full external DAST (crawl + active probes)…`);
+        const crawled = await crawlTarget(candidate);
+        liveRoutes = crawled.routes;
+        log("info", `live crawl discovered ${liveRoutes.length} endpoint(s): ${liveRoutes.slice(0, 6).map((r) => `${r.method} ${r.path}`).join(", ")}${liveRoutes.length > 6 ? " …" : ""}`);
+        const live = await runScanner(candidate, liveRoutes, {
+          setStep: (id, detail) => setStep(scan, id, detail),
+          log,
+        }, { allowPrivate: envAllowsPrivateTargets() });
+        liveFindings = live.findings;
+        livePassedChecks = live.passedChecks;
+        liveChecks = live.checksRun;
+        log(liveFindings.length ? "warn" : "ok", `live DAST done: ${liveFindings.length} confirmed finding(s), ${liveChecks} probe checks run`);
       } catch (e) {
-        log("warn", `live-site header audit skipped (${e instanceof Error ? e.message : String(e)}) — static results still apply`);
+        log("warn", `live DAST skipped (${e instanceof Error ? e.message : String(e)}) — static code results still apply`);
+        liveTarget = null;
       }
+    } else {
+      log("info", "no live URL for this repo — static code audit only (exploits are NOT verified). Add a live URL next to the repo to run full DAST.");
     }
-    completeStep(scan, "injection_probe", `${result.findings.length} static finding(s)${extraVulnerabilities.length ? ` + ${extraVulnerabilities.length} live-header finding(s)` : ""}`);
+
+    completeStep(scan, "injection_probe", `${result.findings.length} static finding(s) · ${liveFindings.length} live-confirmed finding(s)`);
+    const routes: DiscoveredRoute[] = [...result.routes, ...liveRoutes.filter((lr) => !result.routes.some((r) => r.method === lr.method && r.path === lr.path))];
     await finalizeAiReport(keyId, scan, {
-      targetUrl: `https://github.com/${fullName}`,
-      routes: result.routes,
-      findings: result.findings,
-      passedChecks,
-      checksRun,
-      providerSuffix: "GitHub repo static audit",
-      extraVulnerabilities,
-      scoreCap,
+      targetUrl: liveTarget ?? `https://github.com/${fullName}`,
+      routes,
+      findings: [...result.findings, ...liveFindings],
+      passedChecks: [...new Set([...result.passedChecks, ...livePassedChecks])],
+      checksRun: result.checksRun + liveChecks,
+      providerSuffix: liveTarget ? "GitHub repo static audit + live DAST" : "GitHub repo static audit (code only — exploits not verified)",
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

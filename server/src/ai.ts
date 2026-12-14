@@ -12,7 +12,8 @@ export interface AiAnalysis {
 const PENALTY: Record<Severity, number> = { CRITICAL: 22, HIGH: 12, MEDIUM: 6, LOW: 3 };
 
 export function localScore(findings: RawFinding[]): number {
-  const penalty = findings.reduce((s, f) => s + PENALTY[f.severity], 0);
+  // Intentional demo/fixture findings (confidence === "demo") never affect the score.
+  const penalty = findings.filter((f) => f.confidence !== "demo").reduce((s, f) => s + PENALTY[f.severity], 0);
   return Math.max(5, Math.min(98, 100 - penalty));
 }
 
@@ -37,7 +38,9 @@ function localVuln(f: RawFinding): Vulnerability {
   const ep = f.endpoint;
   const base: Vulnerability = {
     ref: f.ref, type: f.type, title: f.title, severity: f.severity, endpoint: ep, method: f.method,
-    cwe: CWE[f.type], attackVector: "", evidence: f.evidence, businessImpact: "",
+    cwe: f.cwe ?? CWE[f.type],
+    confidence: f.confidence ?? (f.type === "static-code" ? "potential" : "confirmed"),
+    attackVector: "", evidence: f.evidence, businessImpact: "",
     vulnerableCodeExample: "", patchedCode: "",
   };
   switch (f.type) {
@@ -139,13 +142,27 @@ function routeFile(ep: string): string {
 const SEVERITY_ORDER: Record<Severity, number> = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
 
 export function localDeepSynthesis(findings: RawFinding[]): { executiveSummary: string; attackChain: string[]; remediationOrder: string[] } {
-  const counts = (s: Severity) => findings.filter((f) => f.severity === s).length;
+  // Demo/fixture findings are never scored and never described as real risk.
+  const real = findings.filter((f) => f.confidence !== "demo");
+  const counts = (s: Severity) => real.filter((f) => f.severity === s).length;
   const crit = counts("CRITICAL"), high = counts("HIGH"), med = counts("MEDIUM"), low = counts("LOW");
-  const executiveSummary = findings.length === 0
-    ? "No exploitable issues were confirmed by the active probe set. Keep keys and dependencies rotated and re-scan after changes."
-    : `Deep scan confirmed ${findings.length} issue(s): ${crit} critical, ${high} high, ${med} medium, ${low} low. The most urgent risks are the critical findings below — fixing authentication, rate-limiting and access-control gaps first closes the realistic paths to account takeover and data exposure.`;
+  const staticOnly = real.length > 0 && real.every((f) => f.type === "static-code" || f.confidence === "potential");
+  let executiveSummary: string;
+  if (real.length === 0) {
+    executiveSummary = "No issues were found by the checks that ran. Keep keys and dependencies rotated and re-scan after changes.";
+  } else {
+    const lead = staticOnly
+      ? `Static source analysis found ${real.length} potential issue(s) (code patterns — not verified by live HTTP exploits): ${crit} critical, ${high} high, ${med} medium, ${low} low.`
+      : `Deep scan confirmed ${real.length} issue(s): ${crit} critical, ${high} high, ${med} medium, ${low} low.`;
+    const urgency = crit > 0
+      ? "The most urgent risks are the critical findings below — fixing secret exposure, authentication and access-control gaps first closes the realistic paths to account takeover and data exposure."
+      : high > 0
+        ? "Start with the HIGH-severity findings below — they carry the most realistic path to data exposure or account takeover."
+        : "No critical or high-severity issues were found; review the MEDIUM/LOW findings below and fix them in the suggested order.";
+    executiveSummary = `${lead} ${urgency}`;
+  }
   const chain: string[] = [];
-  const byType = (t: RawFinding["type"]) => findings.find((f) => f.type === t);
+  const byType = (t: RawFinding["type"]) => real.find((f) => f.type === t);
   if (byType("discovery")) chain.push(`Attacker maps the surface via exposed paths (${byType("discovery")!.endpoint}) and learns configs/APIs.`);
   if (byType("rate-limit")) chain.push(`Unguarded login (${byType("rate-limit")!.endpoint}) allows unlimited password guessing until an account falls.`);
   if (byType("broken-access")) chain.push(`Sensitive data is readable without valid auth (${byType("broken-access")!.endpoint}) — no account compromise needed for this path.`);
@@ -154,9 +171,9 @@ export function localDeepSynthesis(findings: RawFinding[]): { executiveSummary: 
   if (byType("sqli")) chain.push(`Injection on ${byType("sqli")!.endpoint} escalates from error leakage to full database read/write.`);
   if (byType("cookie")) chain.push("Stolen session cookies (if any XSS lands) convert into durable sessions due to missing HttpOnly/Secure flags.");
   if (byType("static-code")) chain.push(`Source-level flaws were found in the committed code (${byType("static-code")!.endpoint}) — fix the CRITICAL/HIGH source findings first, then re-scan.`);
-  if (!chain.length && findings.length) chain.push(`Attacker exploits the top finding (${findings[0].title}) as the entry point.`);
-  if (findings.length) chain.push("Impact: data exposure, account takeover and further lateral movement from the compromised position.");
-  const remediationOrder = [...findings].sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]).map((f) => f.ref);
+  if (!chain.length && real.length) chain.push(`Attacker exploits the top finding (${real[0].title}) as the entry point.`);
+  if (real.length) chain.push("Impact: data exposure, account takeover and further lateral movement from the compromised position.");
+  const remediationOrder = [...real].sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]).map((f) => f.ref);
   return { executiveSummary, attackChain: chain, remediationOrder };
 }
 
@@ -170,7 +187,7 @@ export function localAnalysis(findings: RawFinding[]): AiAnalysis {
 }
 
 const SYSTEM_PROMPT = `You are an Application Security Architect analyzing real scanner findings from DebugHunter AI.
-You receive raw technical findings produced by live HTTP probes against a real running app: endpoint, method, exact payloads sent, HTTP status codes received, response snippets, and detected middleware. Some findings are STATIC code-analysis results from a GitHub repo audit instead (method "STATIC", endpoint is file:line, responseSnippet is the offending source line with secrets redacted, possibly with a patchHint) — for those, describe the code flaw at that location; never invent HTTP requests/responses for STATIC findings.
+You receive raw technical findings produced by live HTTP probes against a real running app: endpoint, method, exact payloads sent, HTTP status codes received, response snippets, and detected middleware. Some findings are STATIC code-analysis results from a GitHub repo audit instead (method "STATIC", endpoint is file:line, responseSnippet is the offending source line with secrets redacted, possibly with a patchHint) — for those, describe the code flaw at that location; never invent HTTP requests/responses for STATIC findings. Each finding may carry a "cwe" field (use it when present) and a "confidence" field ("confirmed" = live probe evidence, "potential" = static code pattern).
 For EVERY finding, return one vulnerability object with:
 - ref: echo the input ref exactly
 - title: clear concise vulnerability title
@@ -196,9 +213,23 @@ interface GeminiOut {
   remediationOrder?: string[];
 }
 
-export async function analyzeWithAI(findings: RawFinding[]): Promise<AiAnalysis> {
+export async function analyzeWithAI(allFindings: RawFinding[]): Promise<AiAnalysis> {
+  // Intentional demo/fixture findings (confidence "demo") are excluded from AI
+  // scoring/synthesis; they are appended afterwards for transparency only.
+  const demoFindings = allFindings.filter((f) => f.confidence === "demo");
+  const findings = allFindings.filter((f) => f.confidence !== "demo");
+  const attachDemo = (res: AiAnalysis): AiAnalysis => {
+    if (!demoFindings.length) return res;
+    const demoVulns = demoFindings.map(localVuln);
+    const note = `${demoFindings.length} intentional demo/fixture finding(s) are listed separately and excluded from the score.`;
+    return {
+      ...res,
+      vulnerabilities: [...res.vulnerabilities, ...demoVulns],
+      executiveSummary: res.executiveSummary ? `${res.executiveSummary} ${note}` : note,
+    };
+  };
   const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-  if (!apiKey) return localAnalysis(findings);
+  if (!apiKey) return attachDemo(localAnalysis(findings));
   // Model fallback chain: some models are retired for new API keys (e.g. gemini-2.5-flash),
   // so try the configured model first, then known current alternatives.
   const candidates = [...new Set([process.env.GEMINI_MODEL, "gemini-3.5-flash-lite", "gemini-2.5-flash"].filter(Boolean) as string[])];
@@ -206,14 +237,14 @@ export async function analyzeWithAI(findings: RawFinding[]): Promise<AiAnalysis>
   for (const model of candidates) {
     try {
       const parsed = await callGemini(apiKey, model, findings);
-      return finalizeGemini(parsed, findings, model);
+      return attachDemo(finalizeGemini(parsed, findings, model));
     } catch (err) {
       lastError = err;
       console.error(`[ai] Gemini model ${model} failed, trying next:`, err instanceof Error ? err.message : err);
     }
   }
   console.error("[ai] all Gemini models failed, using local analyst:", lastError instanceof Error ? lastError.message : lastError);
-  return localAnalysis(findings);
+  return attachDemo(localAnalysis(findings));
 }
 
 async function callGemini(apiKey: string, model: string, findings: RawFinding[]): Promise<GeminiOut> {
@@ -255,7 +286,8 @@ function finalizeGemini(parsed: GeminiOut, findings: RawFinding[], model: string
         severity: (g.severity as Severity) || f.severity,
         endpoint: f.endpoint,
         method: f.method,
-        cwe: g.cwe || l.cwe,
+        cwe: f.cwe || g.cwe || l.cwe,
+        confidence: l.confidence,
         attackVector: g.attackVector || l.attackVector,
         evidence: f.evidence,
         businessImpact: g.businessImpact || l.businessImpact,
