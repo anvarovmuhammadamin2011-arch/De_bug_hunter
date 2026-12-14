@@ -15,6 +15,7 @@ import { crawlTarget } from "./crawler.js";
 import { assertPublicTarget } from "./ssrf.js";
 import { decryptSecret, encryptSecret, exchangeOAuthCode, getBearerUserId, hashPassword, oauthConfigured, oauthStartUrl, requireAuth, signToken, verifyPassword, type AuthenticatedRequest, type OAuthProvider } from "./auth.js";
 import { passiveHeaderAudit } from "./passive.js";
+import { scanGitHubRepo } from "./repo-scanner.js";
 import { runScanner } from "./scanner.js";
 import { envAllowsPrivateTargets } from "./ssrf.js";
 import type {
@@ -485,18 +486,21 @@ app.post("/api/agent/local-results", async (req, res) => {
 });
 
 async function finalizeAiReport(keyId: string, scan: ScanState, opts: {
-  targetUrl: string; routes: DiscoveredRoute[]; findings: RawFinding[];
+  targetUrl: string; routes: DiscoveredRoute[]; findings: RawFinding[]; 
   passedChecks: string[]; checksRun: number; providerSuffix?: string;
+  extraVulnerabilities?: ScanReportData["vulnerabilities"]; scoreCap?: number;
 }): Promise<void> {
   const log = logOf(scan);
   setStep(scan, "ai_synthesis");
   log("info", `probe phase done: ${opts.findings.length} raw finding(s), ${opts.checksRun} checks run — handing off to AI analyst`);
   const ai = await analyzeWithAI(opts.findings);
-  log(ai.aiProvider.startsWith("gemini") ? "ok" : "warn", `AI analyst finished (${ai.aiProvider}) · score ${ai.securityScore}/100`);
+  const vulnerabilities = [...ai.vulnerabilities, ...(opts.extraVulnerabilities ?? [])];
+  const securityScore = opts.scoreCap !== undefined ? Math.min(ai.securityScore, opts.scoreCap) : ai.securityScore;
+  log(ai.aiProvider.startsWith("gemini") ? "ok" : "warn", `AI analyst finished (${ai.aiProvider}) · score ${securityScore}/100`);
   const report: ScanReportData = {
     id: newId(), auditKeyId: keyId, targetUrl: opts.targetUrl,
-    securityScore: ai.securityScore, discoveredEndpoints: opts.routes,
-    vulnerabilities: ai.vulnerabilities, executiveSummary: ai.executiveSummary,
+    securityScore, discoveredEndpoints: opts.routes,
+    vulnerabilities, executiveSummary: ai.executiveSummary,
     attackChain: ai.attackChain, remediationOrder: ai.remediationOrder,
     passedChecks: opts.passedChecks, checksRun: opts.checksRun,
     aiProvider: opts.providerSuffix ? `${ai.aiProvider} · ${opts.providerSuffix}` : ai.aiProvider,
@@ -506,9 +510,9 @@ async function finalizeAiReport(keyId: string, scan: ScanState, opts: {
   await setKeyStatus(keyId, "EXPIRED", new Date().toISOString());
   scan.status = "EXPIRED";
   scan.report = report;
-  completeStep(scan, "ai_synthesis", `${ai.vulnerabilities.length} finding(s) with patches`);
+  completeStep(scan, "ai_synthesis", `${vulnerabilities.length} finding(s) with patches`);
   setStep(scan, "completed");
-  completeStep(scan, "completed", `score ${ai.securityScore}/100 · key burned`);
+  completeStep(scan, "completed", `score ${securityScore}/100 · key burned`);
   log("crit", "report sealed · one-time key permanently EXPIRED (burned)");
   killDemoChild(keyId);
 }
@@ -665,6 +669,96 @@ app.get("/api/github/repos", requireAuth, rateLimit(10), async (req: Authenticat
     return res.status(502).json({ error: e instanceof Error ? e.message : "GitHub request failed" });
   }
 });
+
+/**
+ * "Loyihani tekshirish" — full in-dashboard audit of one of the signed-in
+ * user's own GitHub repos. No key to copy, no SDK to install, nothing to run:
+ * the server fetches the repo source via the GitHub API (stored OAuth token),
+ * statically analyses it, and — when the repo has a live homepage — also runs
+ * the passive header audit on that site. The one-time key minted here is
+ * internal bookkeeping only (report storage/ownership); it is burned when the
+ * report seals, exactly like every other scan.
+ */
+app.post("/api/github/scan", requireAuth, rateLimit(5), async (req: AuthenticatedRequest, res) => {
+  const fullName = typeof req.body?.fullName === "string" ? req.body.fullName.trim() : "";
+  if (!/^[\w.-]+\/[\w.-]+$/.test(fullName)) return res.status(400).json({ error: "fullName must look like owner/name" });
+  let token = req.header("x-github-token") || "";
+  if (!token && req.userId) {
+    const me = await getUserById(req.userId);
+    token = decryptSecret(me?.githubAccessTokenEnc ?? null) ?? "";
+  }
+  if (!token) return res.status(400).json({ error: "GitHub is not connected for this account — sign in with GitHub (Continue with GitHub) first." });
+  try {
+    // Ownership: only the token owner's own repos may be audited here.
+    const meRes = await fetch("https://api.github.com/user", { headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "user-agent": "DebugHunter" } });
+    const me = (await meRes.json().catch(() => ({}))) as { login?: string };
+    if (!meRes.ok || !me.login) return res.status(502).json({ error: "GitHub token expired or revoked — sign in again with GitHub." });
+    if (fullName.split("/")[0].toLowerCase() !== me.login.toLowerCase()) {
+      return res.status(403).json({ error: "Faqat o'zingizning GitHub repo'ingizni tekshirishingiz mumkin." });
+    }
+  } catch (e) {
+    return res.status(502).json({ error: e instanceof Error ? e.message : "GitHub tekshiruvi muvaffaqiyatsiz" });
+  }
+  const { auditKey: row } = await generateAuditKey(fullName, req.userId ?? null);
+  const scan: ScanState = { keyId: row.id, status: "SCANNING", steps: freshSteps(), logs: [], report: null };
+  scans.set(row.id, scan);
+  void withScanSlot(scan, () => runGitHubRepoScan(row.id, fullName, token));
+  return res.status(202).json({ keyId: row.id, status: "SCANNING" as KeyStatus, statusUrl: `/api/scans/${row.id}/status`, targetUrl: `https://github.com/${fullName}` });
+});
+
+async function runGitHubRepoScan(keyId: string, fullName: string, token: string): Promise<void> {
+  const scan = scans.get(keyId);
+  if (!scan) return;
+  const log = logOf(scan);
+  try {
+    setStep(scan, "handshake");
+    log("ok", `GitHub repo audit started for ${fullName} — no SDK/key needed, source is analysed server-side`);
+    completeStep(scan, "handshake", "GitHub token verified · repo audit mode");
+    setStep(scan, "mapping");
+    const result = await scanGitHubRepo({ token, fullName, log });
+    completeStep(scan, "mapping", `${result.filesScanned} source file(s) · ${result.routes.length} route(s) mapped from source`);
+    setStep(scan, "auth_probe");
+    completeStep(scan, "auth_probe", "auth/JWT/secret patterns checked in source");
+    setStep(scan, "access_probe");
+    completeStep(scan, "access_probe", "admin-route & CORS checks done in source");
+    setStep(scan, "injection_probe");
+    let extraVulnerabilities: ScanReportData["vulnerabilities"] = [];
+    let scoreCap: number | undefined;
+    let passedChecks = [...result.passedChecks];
+    let checksRun = result.checksRun;
+    if (result.homepage) {
+      try {
+        log("info", `live site found (${result.homepage}) — adding passive header audit of the deployed app…`);
+        const passive = await passiveHeaderAudit(result.homepage, envAllowsPrivateTargets());
+        extraVulnerabilities = passive.vulnerabilities;
+        scoreCap = passive.securityScore;
+        passedChecks = [...new Set([...passedChecks, ...passive.passedChecks])];
+        checksRun += passive.checksRun;
+        log(passive.vulnerabilities.length ? "warn" : "ok", `live-site header audit done: ${passive.vulnerabilities.length} finding(s), score cap ${passive.securityScore}/100`);
+      } catch (e) {
+        log("warn", `live-site header audit skipped (${e instanceof Error ? e.message : String(e)}) — static results still apply`);
+      }
+    }
+    completeStep(scan, "injection_probe", `${result.findings.length} static finding(s)${extraVulnerabilities.length ? ` + ${extraVulnerabilities.length} live-header finding(s)` : ""}`);
+    await finalizeAiReport(keyId, scan, {
+      targetUrl: `https://github.com/${fullName}`,
+      routes: result.routes,
+      findings: result.findings,
+      passedChecks,
+      checksRun,
+      providerSuffix: "GitHub repo static audit",
+      extraVulnerabilities,
+      scoreCap,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    scan.error = msg;
+    scan.status = "READY";
+    for (const s of scan.steps) if (s.status === "running") s.status = "error";
+    await setKeyStatus(keyId, "READY");
+    log("crit", `GitHub repo audit failed: ${msg} — key returned to READY for retry`);
+  }
+}
 
 /**
  * Create a real GitHub PR containing AI fix proposals.

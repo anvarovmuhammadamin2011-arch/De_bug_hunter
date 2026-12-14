@@ -38,7 +38,9 @@ export interface Evidence {
 
 export interface RawFinding {
   ref: string;
-  type: "rate-limit" | "broken-access" | "sqli" | "headers" | "cors" | "hsts" | "discovery" | "xss" | "error-leak" | "jwt" | "cookie" | "fingerprint" | "ssrf";
+  type: "rate-limit" | "broken-access" | "sqli" | "headers" | "cors" | "hsts" | "discovery" | "xss" | "error-leak" | "jwt" | "cookie" | "fingerprint" | "ssrf" | "static-code";
+  /** Optional concrete fix hint (used by the local analyst for static-code findings). */
+  patchHint?: string;
   title: string;
   severity: Severity;
   method: string;

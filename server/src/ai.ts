@@ -30,6 +30,7 @@ const CWE: Record<RawFinding["type"], string> = {
   cookie: "CWE-614",
   fingerprint: "CWE-200",
   ssrf: "CWE-918",
+  "static-code": "CWE-693",
 };
 
 function localVuln(f: RawFinding): Vulnerability {
@@ -118,6 +119,14 @@ function localVuln(f: RawFinding): Vulnerability {
       base.vulnerableCodeExample = `// Express default\n// X-Powered-By: Express`;
       base.patchedCode = `app.disable('x-powered-by');\n// + strip/standardize the Server header at your reverse proxy (nginx/Cloudflare)`;
       break;
+    case "static-code":
+      // Source-level finding from the GitHub repo audit: endpoint is file:line,
+      // the snippet is the offending code (secrets redacted) from the repo.
+      base.attackVector = f.evidence.detail ?? `Static analysis flagged ${ep}.`;
+      base.businessImpact = "This pattern is present in committed source code, so it is exploitable by anyone who can reach the affected code path with attacker-controlled input — and, for secrets, by anyone who can read the repo.";
+      base.vulnerableCodeExample = f.evidence.responseSnippet ?? "";
+      base.patchedCode = f.patchHint ?? "// Remove the insecure pattern shown in the evidence and re-scan to verify.";
+      break;
   }
   return base;
 }
@@ -144,6 +153,7 @@ export function localDeepSynthesis(findings: RawFinding[]): { executiveSummary: 
   if (byType("xss")) chain.push(`A crafted link executes script in a victim's browser (${byType("xss")!.endpoint}), enabling session theft and actions as the victim.`);
   if (byType("sqli")) chain.push(`Injection on ${byType("sqli")!.endpoint} escalates from error leakage to full database read/write.`);
   if (byType("cookie")) chain.push("Stolen session cookies (if any XSS lands) convert into durable sessions due to missing HttpOnly/Secure flags.");
+  if (byType("static-code")) chain.push(`Source-level flaws were found in the committed code (${byType("static-code")!.endpoint}) — fix the CRITICAL/HIGH source findings first, then re-scan.`);
   if (!chain.length && findings.length) chain.push(`Attacker exploits the top finding (${findings[0].title}) as the entry point.`);
   if (findings.length) chain.push("Impact: data exposure, account takeover and further lateral movement from the compromised position.");
   const remediationOrder = [...findings].sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]).map((f) => f.ref);
@@ -160,7 +170,7 @@ export function localAnalysis(findings: RawFinding[]): AiAnalysis {
 }
 
 const SYSTEM_PROMPT = `You are an Application Security Architect analyzing real scanner findings from DebugHunter AI.
-You receive raw technical findings produced by live HTTP probes against a realrunning app: endpoint, method, exact payloads sent, HTTP status codes received, response snippets, and detected middleware.
+You receive raw technical findings produced by live HTTP probes against a real running app: endpoint, method, exact payloads sent, HTTP status codes received, response snippets, and detected middleware. Some findings are STATIC code-analysis results from a GitHub repo audit instead (method "STATIC", endpoint is file:line, responseSnippet is the offending source line with secrets redacted, possibly with a patchHint) — for those, describe the code flaw at that location; never invent HTTP requests/responses for STATIC findings.
 For EVERY finding, return one vulnerability object with:
 - ref: echo the input ref exactly
 - title: clear concise vulnerability title

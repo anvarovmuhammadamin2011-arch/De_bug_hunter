@@ -753,46 +753,23 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
     } finally { setBusy(false); }
   };
 
-  const scrollToGenerated = () => {
-    requestAnimationFrame(() => document.getElementById("dh-generated-panel")?.scrollIntoView({ behavior: "smooth", block: "center" }));
-  };
-
-  // "Mening loyihalarim": free one-time key for this repo — user clones it,
-  // adds the SDK snippet, runs the app; handshake + probes start automatically.
-  const keyForRepo = async (repo: GithubRepo) => {
+  // "Mening loyihalarim" → "Loyihani tekshirish": to'liq tekshiruv shu
+  // ilovaning o'zida bajariladi — kalit olish, SDK qo'shish, clone qilish
+  // kerak emas. Server GitHub'dagi kodni statik tahlil qiladi (+ jonli sayt
+  // bo'lsa, sarlavhalarni ham); natija monitor/hisobotda chiqadi.
+  const scanRepoFull = async (repo: GithubRepo) => {
     setGhBusyRepo(repo.fullName);
     try {
-      const g = await api.generateKey(repo.fullName);
-      setGenerated(g);
-      setActiveKeyId(g.id);
-      setScan(null);
-      setProject(repo.name);
-      toast(`Kalit yaratildi (${repo.fullName}) — repo'ni clone qilib SDK snippet'ini qo'shing, ilovani ishga tushiring`);
-      await loadKeys();
-      scrollToGenerated();
-    } catch (e) {
-      toast(e instanceof Error ? e.message : "Kalit yaratishda xato");
-    } finally { setGhBusyRepo(null); }
-  };
-
-  // Repo homepage (deployed site) bo'lsa — SDK'siz to'liq external DAST skan.
-  const scanRepoHome = async (repo: GithubRepo) => {
-    if (!repo.homepage) return;
-    setGhBusyRepo(repo.fullName);
-    try {
-      const r = await api.externalScan(repo.homepage);
-      setGenerated({
-        id: r.keyId, key: r.key, status: r.status,
-        projectName: `${repo.fullName} (${new URL(r.targetUrl).hostname})`,
-        createdAt: new Date().toISOString(), integration: { install: "", code: "", note: "" },
-      });
+      const r = await api.githubScan(repo.fullName);
+      setGenerated(null);
       setActiveKeyId(r.keyId);
       setScan(null);
-      toast(`Jonli sayt skani boshlandi: ${r.targetUrl} — monitor'da kuzating`);
+      setProject(repo.name);
+      toast(`To'liq tekshiruv boshlandi: ${repo.fullName} — monitor'da kuzating`);
       await loadKeys();
       requestAnimationFrame(() => document.querySelector(".dh-monitor-anchor")?.scrollIntoView({ behavior: "smooth", block: "start" }));
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Jonli sayt skani boshlanmadi");
+      toast(e instanceof Error ? e.message : "Tekshiruv boshlanmadi");
     } finally { setGhBusyRepo(null); }
   };
 
@@ -966,7 +943,7 @@ x-webhook-id: evt_… (idempotent)
                           <span className="grid place-items-center w-9 h-9 rounded-lg bg-[#0F172A] text-white"><GitPullRequest size={18} /></span>
                           <div>
                             <h2 className="font-bold text-lg leading-tight">Mening loyihalarim</h2>
-                            <p className="text-xs text-[#94A3B8]">GitHub repositoriyalari · shu yerdan bepul kalit olib loyihangizni tekshiring</p>
+                            <p className="text-xs text-[#94A3B8]">GitHub repositoriyalari · “Loyihani tekshirish” — to'liq tekshiruv shu yerda, kalit kerak emas</p>
                           </div>
                         </div>
                         <div className="flex items-center gap-2">
@@ -1006,16 +983,11 @@ x-webhook-id: evt_… (idempotent)
                                 </div>
                                 {repo.homepage && <div className="mt-1.5 font-mono text-[11px] text-[#2563EB] truncate" title={repo.homepage}>{repo.homepage}</div>}
                                 <div className="mt-3 flex flex-wrap gap-2">
-                                  <button onClick={() => void keyForRepo(repo)} disabled={ghBusyRepo === repo.fullName} className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white disabled:opacity-40">
-                                    {ghBusyRepo === repo.fullName ? <LoaderCircle size={13} className="animate-spin" /> : <KeyRound size={13} />} Tekshirish uchun kalit olish
+                                  <button onClick={() => void scanRepoFull(repo)} disabled={ghBusyRepo === repo.fullName} className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white disabled:opacity-40">
+                                    {ghBusyRepo === repo.fullName ? <LoaderCircle size={13} className="animate-spin" /> : <Play size={13} />} Loyihani tekshirish
                                   </button>
-                                  {repo.homepage && (
-                                    <button onClick={() => void scanRepoHome(repo)} disabled={ghBusyRepo === repo.fullName} className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-lg bg-white border border-[#2563EB] text-[#2563EB] hover:bg-[#EFF6FF] disabled:opacity-40">
-                                      <Play size={13} /> Jonli saytni tekshirish
-                                    </button>
-                                  )}
                                 </div>
-                                <p className="mt-2 text-[11px] leading-relaxed text-[#94A3B8]">Kalit bilan: repo'ni clone qiling → SDK snippet'ini qo'shing → ilovani ishga tushiring, handshake avtomatik ketadi.</p>
+                                <p className="mt-2 text-[11px] leading-relaxed text-[#94A3B8]">Tugma bosilsa GitHub'dagi kod shu ilovaning o'zida to'liq tekshiriladi (maxfiy kalitlar, SQLi/XSS/SSRF naqshlari, JWT, CORS, zaif dependency'lar){repo.homepage ? " va jonli saytingiz sarlavhalari" : ""} — clone/SDK/kalit kerak emas, natija pastdagi monitor va hisobotda chiqadi.</p>
                               </div>
                             ))}
                           </div>

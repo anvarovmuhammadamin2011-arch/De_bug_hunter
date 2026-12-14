@@ -172,6 +172,12 @@ export const api = {
     }),
   githubRepos: () =>
     req<{ repos: GithubRepo[]; count: number }>("/api/github/repos"),
+  // "Loyihani tekshirish": full audit of a GitHub repo, run entirely
+  // server-side (static source analysis + live-site header audit if deployed).
+  githubScan: (fullName: string) =>
+    req<{ keyId: string; status: KeyStatus; statusUrl: string; targetUrl: string }>("/api/github/scan", {
+      method: "POST", body: JSON.stringify({ fullName }),
+    }),
   passiveScan: (targetUrl: string) =>
     req<{ keyId: string; key: string; keyMasked: string; status: KeyStatus; targetUrl: string }>("/api/scans/passive", {
       method: "POST", body: JSON.stringify({ targetUrl }),
