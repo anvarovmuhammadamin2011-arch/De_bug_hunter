@@ -27,7 +27,8 @@ export interface LocalScanResult {
 
 const AUTH_RE = /login|auth|signin|otp|password|reset|token/i;
 const SENSITIVE_RE = /admin|users|orders|delete|export|config|dashboard|stats/i;
-const DB_ERROR_RE = /sql syntax|prisma|mongoser|unterminated quoted string|you have an error in your sql|sqlite|syntax error|traceback/i;
+// Strong DB-error signatures ONLY — bare 5xx/stack text is error-leak evidence, not SQLi.
+const DB_ERROR_RE = /sql syntax|you have an error in your sql|unterminated quoted string|syntax error at or near|pg::|postgres(?:ql)? error|prisma(?:client)?(?:known)?(?:request)?error|mongoservererror|mongodb.*error|sqlite3? error|mysql2? error|ORA-\d{5}|SQLSTATE/i;
 const STACK_RE = /at\s+[\w.<anonymous>]+\s*\([^)]*:\d+:\d+\)|node_modules|Traceback \(most recent call last\)/;
 
 type ProbeResult = { status: number; text: string; headers: Headers };
@@ -52,6 +53,30 @@ function fillParams(path: string, value = "1"): string {
 function snippet(text: string, n = 300): string {
   const s = text.replace(/\s+/g, " ").trim();
   return s.length > n ? s.slice(0, n) + "…" : s;
+}
+
+/** Substantive JSON data (not an error envelope / empty placeholder / HTML shell)? */
+function hasRealData(text: string): boolean {
+  const t = text.trim();
+  if (!(t.startsWith("{") || t.startsWith("["))) return false;
+  if (/unauthor|login required|authentication.*required|access denied|please log in/i.test(t.slice(0, 400))) return false;
+  try {
+    const j = JSON.parse(t) as unknown;
+    if (Array.isArray(j)) return j.length > 0;
+    if (j && typeof j === "object") {
+      const obj = j as Record<string, unknown>;
+      const data = obj.data;
+      if (data !== undefined) {
+        if (Array.isArray(data)) return data.length > 0;
+        if (data && typeof data === "object") return Object.keys(data).length > 0;
+        return data !== null;
+      }
+      return Object.keys(obj).filter((k) => !["error", "message", "status", "success", "code", "ok"].includes(k.toLowerCase())).length > 0;
+    }
+    return false;
+  } catch {
+    return t.length > 20;
+  }
 }
 
 export async function runLocalScan(baseUrl: string, routes: LocalRoute[]): Promise<LocalScanResult> {
@@ -84,9 +109,16 @@ export async function runLocalScan(baseUrl: string, routes: LocalRoute[]): Promi
     const durationMs = Date.now() - started;
     checksRun++;
     const statuses = attempts.map((a) => a?.status ?? 0);
-    const locked = statuses.filter((s) => s === 429 || s === 403).length;
+    const LOCKOUT_RE = /too many|rate.?limit|throttl|locked|try again later|retry-after/i;
+    const locked = attempts.filter((a) => a && (a.status === 429 || a.status === 403 || a.status === 423 || a.headers.get("retry-after") !== null || LOCKOUT_RE.test(a.text))).length;
     const processed = statuses.filter((s) => s === 401 || s === 400 || s === 200).length;
-    if (attempts.some((a) => a && a.status !== 404) && locked === 0 && processed >= 10) {
+    // Credential check must actually have been reached (401s) — validation-only
+    // responses (400) prove nothing about auth throttling.
+    const credentialChecked = statuses.filter((s) => s === 401).length >= 5;
+    if (!credentialChecked && locked === 0 && processed >= 10 && attempts.some((a) => a && a.status !== 404)) {
+      passedChecks.push(`POST ${path}: brute-force probe inconclusive (credential check not reached)`);
+      log(`rate-limit probe inconclusive on ${path} (no 401s)`);
+    } else if (attempts.some((a) => a && a.status !== 404) && locked === 0 && processed >= 10) {
       add({ ref: `local-rate-${findings.length}`, type: "rate-limit", severity: "CRITICAL", title: `Missing Rate Limiting / Brute-Force Protection on ${path}`, method: "POST", endpoint: path, evidence: { payload: `15× POST ${path} {"email":"test@probe.local","password":"wrong_password_probe"} in ${durationMs}ms`, requests: 15, durationMs, statusCodes: statuses, responseSnippet: snippet(attempts.find((a) => a)?.text ?? ""), detail: "0 of 15 attempts returned 429/403 (local SDK probe)." }, middlewares: route.middlewares });
       log(`CRITICAL rate-limit missing on ${path}`);
     } else if (attempts.some((a) => a && a.status !== 404)) {
@@ -100,16 +132,14 @@ export async function runLocalScan(baseUrl: string, routes: LocalRoute[]): Promi
     const res = await probe(`${base}${path}`, { method: "GET", headers: { accept: "application/json" } });
     checksRun++;
     if (!res || res.status === 404) continue;
-    const trimmed = res.text.trim();
-    const hasData = res.status === 200 && (trimmed.startsWith("{") || trimmed.startsWith("["));
+    const hasData = res.status === 200 && hasRealData(res.text);
     if (hasData) {
       add({ ref: `local-ac-${findings.length}`, type: "broken-access", severity: "CRITICAL", title: `Broken Access Control (Unauthenticated Access) on ${path}`, method: "GET", endpoint: path, evidence: { payload: `GET ${path} (no Authorization header)`, requests: 1, statusCodes: [200], responseSnippet: snippet(res.text), detail: "Local SDK probe: endpoint returned JSON data unauthenticated." }, middlewares: route.middlewares });
       log(`CRITICAL unauthenticated access on ${path}`);
     } else if (res.status === 401 || res.status === 403) {
       const forged = await probe(`${base}${path}`, { method: "GET", headers: { accept: "application/json", authorization: "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhdHRhY2tlciJ9.invalid" } });
       checksRun++;
-      const ft = forged?.text.trim() ?? "";
-      if (forged && forged.status === 200 && (ft.startsWith("{") || ft.startsWith("["))) {
+      if (forged && forged.status === 200 && hasRealData(forged.text)) {
         add({ ref: `local-ac-${findings.length}`, type: "broken-access", severity: "CRITICAL", title: `Authentication Not Validated (Forged Token Accepted) on ${path}`, method: "GET", endpoint: path, evidence: { payload: `GET ${path} with forged Bearer token`, requests: 1, statusCodes: [forged.status], responseSnippet: snippet(forged.text), detail: "Token with invalid signature was accepted while no-token was rejected." }, middlewares: route.middlewares });
       } else {
         passedChecks.push(`GET ${path} rejects unauthenticated and forged-token requests`);
@@ -125,16 +155,24 @@ export async function runLocalScan(baseUrl: string, routes: LocalRoute[]): Promi
       `GET ${clean}?id=1'`,
       `GET ${clean}?id[$ne]=null`,
     ];
+    // Baseline: clean request already erroring => payload proves nothing, skip.
+    const baseline = await probe(`${base}${clean}`, { method: "GET", headers: { accept: "application/json" } });
+    checksRun++;
+    if (!baseline || baseline.status === 404) continue;
+    if (baseline.status >= 500 || DB_ERROR_RE.test(baseline.text)) {
+      log(`injection probe inconclusive on ${clean} (baseline errors)`);
+      continue;
+    }
     let hit: { payload: string; res: ProbeResult } | null = null;
     for (const payload of candidates) {
       const pathPart = payload.slice(4);
       const res = await probe(`${base}${pathPart}`, { method: "GET", headers: { accept: "application/json" } });
       checksRun++;
       if (!res || res.status === 404) continue;
-      if (res.status >= 500 || DB_ERROR_RE.test(res.text)) { hit = { payload, res }; break; }
+      if (DB_ERROR_RE.test(res.text)) { hit = { payload, res }; break; }
     }
     if (hit) {
-      add({ ref: `local-sqli-${findings.length}`, type: "sqli", severity: "HIGH", title: `Potential SQL/NoSQL Injection & Stack Trace Exposure on ${clean}`, method: "GET", endpoint: clean, evidence: { payload: hit.payload, requests: candidates.length, statusCodes: [hit.res.status], responseSnippet: snippet(hit.res.text), detail: "Local SDK probe: error-inducing payload produced 5xx / DB error signature." }, middlewares: route.middlewares });
+      add({ ref: `local-sqli-${findings.length}`, type: "sqli", severity: "HIGH", title: `Potential SQL/NoSQL Injection & Stack Trace Exposure on ${clean}`, method: "GET", endpoint: clean, evidence: { payload: hit.payload, requests: candidates.length, statusCodes: [hit.res.status], responseSnippet: snippet(hit.res.text), detail: "Local SDK probe: error-inducing payload produced a DB error signature (clean baseline did not)." }, middlewares: route.middlewares });
       log(`HIGH injection error leakage on ${clean}`);
     } else {
       passedChecks.push(`GET ${clean} handles quote/NoSQL payloads without error leakage`);
@@ -158,7 +196,8 @@ export async function runLocalScan(baseUrl: string, routes: LocalRoute[]): Promi
     for (const param of ["q", "search", "query", "name"]) {
       const res = await probe(`${base}${clean}?${param}=${encodeURIComponent(xssPayload)}`, { method: "GET" });
       checksRun++;
-      if (res && res.status !== 404 && res.text.includes(xssPayload)) { hit = res; usedParam = param; break; }
+      const ct = res?.headers.get("content-type") ?? "";
+      if (res && res.status !== 404 && ct.includes("text/html") && res.text.includes(xssPayload)) { hit = res; usedParam = param; break; }
     }
     if (hit) {
       add({ ref: `local-xss-${findings.length}`, type: "xss", severity: "HIGH", title: `Reflected Cross-Site Scripting (XSS) on ${clean}`, method: "GET", endpoint: clean, evidence: { payload: `GET ${clean}?${usedParam}=${xssPayload}`, requests: 4, statusCodes: [hit.status], responseSnippet: snippet(hit.text), detail: "Payload reflected verbatim (local SDK probe)." }, middlewares: route.middlewares });
@@ -176,7 +215,8 @@ export async function runLocalScan(baseUrl: string, routes: LocalRoute[]): Promi
   } else {
     passedChecks.push("Content-Security-Policy and X-Frame-Options present");
   }
-  if (!root.headers.get("strict-transport-security")) {
+  // HSTS only applies to HTTPS origins — never flag it on http/localhost.
+  if (base.startsWith("https://") && !root.headers.get("strict-transport-security")) {
     add({ ref: `local-hsts-${findings.length}`, type: "hsts", severity: "LOW", title: "Missing Strict-Transport-Security (HSTS)", method: "GET", endpoint: "/", evidence: { statusCodes: [root.status], detail: "HSTS header absent (local SDK probe)." }, middlewares: [] });
   }
 

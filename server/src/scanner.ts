@@ -16,7 +16,9 @@ export interface ScanResult {
 const TIMEOUT_MS = 5000;
 const AUTH_RE = /login|auth|signin|otp|password|reset/i;
 const SENSITIVE_RE = /admin|users|orders|delete|export|config|dashboard/i;
-const DB_ERROR_RE = /sql syntax|prisma|mongoser|unterminated quoted string|you have an error in your sql|sqlite|syntax error|traceback|at .*\(.*:\d+:\d+\)/i;
+// Strong DB-error signatures ONLY. A bare 5xx or generic "syntax error"/stack
+// text must never be reported as SQLi on its own (those are error-leak signals).
+const DB_ERROR_RE = /sql syntax|you have an error in your sql|unterminated quoted string|syntax error at or near|pg::|postgres(?:ql)? error|prisma(?:client)?(?:known)?(?:request)?error|mongoservererror|mongodb.*error|sqlite3? error|mysql2? error|ORA-\d{5}|SQLSTATE/i;
 
 type ProbeResult = { status: number; text: string; headers: Headers };
 interface CorpusEntry { url: string; status: number; body: string; headers: Headers }
@@ -65,6 +67,35 @@ const DISCOVERY_PATHS: { path: string; severity: RawFinding["severity"]; title: 
 function snippet(text: string, n = 300): string {
   const s = text.replace(/\s+/g, " ").trim();
   return s.length > n ? s.slice(0, n) + "…" : s;
+}
+
+/**
+ * Does this body actually contain substantive data (vs an error envelope,
+ * empty placeholder, or SPA shell)? Used to verify "unauthenticated access"
+ * and "forged token accepted" — a 200 status alone is not a finding.
+ */
+function hasRealData(text: string): boolean {
+  const t = text.trim();
+  if (!(t.startsWith("{") || t.startsWith("["))) return false;
+  if (/unauthor|login required|authentication.*required|access denied|please log in/i.test(t.slice(0, 400))) return false;
+  try {
+    const j = JSON.parse(t) as unknown;
+    if (Array.isArray(j)) return j.length > 0;
+    if (j && typeof j === "object") {
+      const obj = j as Record<string, unknown>;
+      const data = obj.data;
+      if (data !== undefined) {
+        if (Array.isArray(data)) return data.length > 0;
+        if (data && typeof data === "object") return Object.keys(data).length > 0;
+        return data !== null;
+      }
+      const keys = Object.keys(obj).filter((k) => !["error", "message", "status", "success", "code", "ok"].includes(k.toLowerCase()));
+      return keys.length > 0;
+    }
+    return false;
+  } catch {
+    return t.length > 20;
+  }
 }
 
 export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], progress: ScanProgress, opts: { allowPrivate?: boolean; onlyTypes?: string[] } = {}): Promise<ScanResult> {
@@ -172,14 +203,25 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
       progress.log("warn", `${path} not reachable (404) — recorded as not found`);
       continue;
     }
-    const locked = statuses.filter((s) => s === 429 || s === 403).length;
+    // Lockout signals: status codes, Retry-After, or lockout wording in bodies
+    // (apps implement this many ways — 429 is only one of them).
+    const LOCKOUT_RE = /too many|rate.?limit|throttl|locked|try again later|retry-after/i;
+    const locked = attempts.filter((a) => a && (a.status === 429 || a.status === 403 || a.status === 423 || a.headers.get("retry-after") !== null || LOCKOUT_RE.test(a.text))).length;
     const processed = statuses.filter((s) => s === 401 || s === 400 || s === 200).length;
+    // The credential check must actually have been reached (401s). If the app
+    // only returned validation errors (400), we never tested auth throttling.
+    const credentialChecked = statuses.filter((s) => s === 401).length >= 5;
+    if (locked === 0 && processed >= 10 && !credentialChecked) {
+      progress.log("warn", `${path}: probe inconclusive (${processed}x validation responses, credential check not reached) — no finding`);
+      passedChecks.push(`POST ${path}: brute-force probe inconclusive (credential check not reached)`);
+      continue;
+    }
     if (locked === 0 && processed >= 10) {
       const evidence: Evidence = {
         payload: `15× POST ${path} {"email":"test@probe.local","password":"wrong_password_probe"} in ${durationMs}ms`,
         requests: 15, durationMs, statusCodes: statuses,
         responseSnippet: snippet(attempts.find((a) => a)?.text ?? ""),
-        detail: `0 of 15 attempts returned 429/403; credential checks were processed at full speed.`,
+        detail: `0 of 15 attempts showed any lockout signal (429/403/423, Retry-After, or lockout wording); ${statuses.filter((s) => s === 401).length} reached the credential check (401) at full speed.`,
       };
       addFinding({
         ref: `rate-${findings.length}`, type: "rate-limit", severity: "CRITICAL",
@@ -203,8 +245,7 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
     const res = await probe(url, { method: "GET", headers: { accept: "application/json" } });
     checksRun++;
     if (!res || res.status === 404) continue;
-    const trimmed = res.text.trim();
-    const looksLikeData = res.status === 200 && trimmed.length > 1 && (trimmed.startsWith("{") || trimmed.startsWith("["));
+    const looksLikeData = res.status === 200 && hasRealData(res.text);
     if (res.status === 200 && looksLikeData) {
       addFinding({
         ref: `ac-${findings.length}`, type: "broken-access", severity: "CRITICAL",
@@ -222,8 +263,7 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
       // Deep variant: does a forged/invalid token slip past where no token was rejected?
       const forged = await probe(url, { method: "GET", headers: { accept: "application/json", authorization: "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhdHRhY2tlciIsInJvbGUiOiJhZG1pbiJ9.invalid-signature" } });
       checksRun++;
-      const fTrim = forged?.text.trim() ?? "";
-      if (forged && forged.status === 200 && (fTrim.startsWith("{") || fTrim.startsWith("["))) {
+      if (forged && forged.status === 200 && hasRealData(forged.text)) {
         addFinding({
           ref: `ac-${findings.length}`, type: "broken-access", severity: "CRITICAL",
           title: `Authentication Not Validated (Forged Token Accepted) on ${path}`,
@@ -270,12 +310,25 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
     const nosqlBase = existingParams[0] || "id";
     candidates.push({ url: `${base}${cleanPath}${cleanPath.includes("?") ? "&" : "?"}${encodeURIComponent(nosqlBase + "[$ne]")}=null`, payload: `GET ${cleanPath}?${nosqlBase}[$ne]=null` });
 
+    // Baseline first: if the CLEAN request already 5xxs or leaks DB errors,
+    // a payload-triggered error proves nothing (endpoint broken for other
+    // reasons) — skip this route instead of fabricating an SQLi finding.
+    const baseline = await probe(`${base}${cleanPath}`, { method: "GET", headers: { accept: "application/json" } });
+    checksRun++;
+    if (!baseline || baseline.status === 404) continue;
+    if (baseline.status >= 500 || DB_ERROR_RE.test(baseline.text)) {
+      progress.log("info", `GET ${cleanPath}: baseline already errors — injection probe inconclusive, skipped`);
+      continue;
+    }
+
     let hit: { payload: string; res: NonNullable<Awaited<ReturnType<typeof probe>>> } | null = null;
     for (const c of candidates) {
       const res = await probe(c.url, { method: "GET", headers: { accept: "application/json" } });
       checksRun++;
       if (!res || res.status === 404) continue;
-      if (res.status >= 500 || DB_ERROR_RE.test(res.text)) { hit = { payload: c.payload, res }; break; }
+      // Strong DB-error signature required — a bare 5xx is NOT SQLi evidence
+      // (stack-trace leakage on 5xx is covered separately by Test 3c).
+      if (DB_ERROR_RE.test(res.text)) { hit = { payload: c.payload, res }; break; }
     }
     if (hit) {
       const endpoint = cleanPath;
@@ -286,56 +339,19 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
         evidence: {
           payload: hit.payload, requests: candidates.length,
           statusCodes: [hit.res.status], responseSnippet: snippet(hit.res.text),
-          detail: "Error-inducing payload produced a 5xx / database error signature instead of a sanitized 400.",
+          detail: "Error-inducing payload produced a database error signature (clean baseline did not) instead of a sanitized 400.",
         },
         middlewares: route.middlewares,
       });
       progress.log("crit", `${hit.payload} → ${hit.res.status} with DB error leakage — HIGH`);
     } else {
-      // Boolean-based SQLi: TRUE/FALSE payload pairs should not change result size.
-      let boolHit: { param: string; trueLen: number; falseLen: number } | null = null;
-      {
-        const existingParams = [...new URL(`${base}${cleanPath.startsWith("/") ? cleanPath : "/" + cleanPath}`).searchParams.keys()];
-        const boolParams = [...new Set([...existingParams, "q", "search", "cat", "id", "test"])].slice(0, 4);
-        const measure = (r: ProbeResult): number => {
-          try {
-            const j = JSON.parse(r.text) as unknown;
-            if (Array.isArray(j)) return j.length;
-            if (j && typeof j === "object" && Array.isArray((j as { data?: unknown }).data)) return ((j as { data: unknown[] }).data).length;
-          } catch { /* fall through */ }
-          return r.text.length;
-        };
-        for (const p of boolParams) {
-          const tRes = await probe(withParams(cleanPath, { [p]: "' OR '1'='1" }), { method: "GET", headers: { accept: "application/json" } });
-          const fRes = await probe(withParams(cleanPath, { [p]: "' OR '1'='2" }), { method: "GET", headers: { accept: "application/json" } });
-          checksRun += 2;
-          if (!tRes || !fRes || tRes.status === 404 || fRes.status === 404) continue;
-          const tN = measure(tRes), fN = measure(fRes);
-          if (tRes.status !== fRes.status || Math.abs(tN - fN) > Math.max(10, fN * 0.25)) {
-            boolHit = { param: p, trueLen: tN, falseLen: fN };
-            break;
-          }
-        }
-      }
-      if (boolHit) {
-        addFinding({
-          ref: `sqli-${findings.length}`, type: "sqli", severity: "HIGH",
-          title: `Boolean-Based SQL Injection on ${cleanPath}`,
-          method: "GET", endpoint: cleanPath,
-          evidence: {
-            payload: `GET ${cleanPath}?${boolHit.param}=' OR '1'='1  vs  ' OR '1'='2`,
-            requests: 2, statusCodes: [200],
-            detail: `TRUE payload returned ${boolHit.trueLen} result(s)/bytes vs FALSE payload ${boolHit.falseLen} — the database evaluated the injected condition.`,
-          },
-          middlewares: route.middlewares,
-        });
-        progress.log("crit", `boolean SQLi confirmed on ${cleanPath} (?${boolHit.param}=) — HIGH`);
-      } else {
-        passedChecks.push(`GET ${endpointSafe(cleanPath)} handles quote/NoSQL/boolean payloads without injection signals`);
-      }
+      // NOTE: boolean-blind differential probing (' OR '1'='1 vs ' OR '1'='2)
+      // was removed — different search strings legitimately return different
+      // result counts, so it produced false SQLi findings on secured apps.
+      // Only strong DB-error signatures (above) count as injection evidence.
+      passedChecks.push(`GET ${cleanPath} handles quote/NoSQL payloads without DB-error signals`);
     }
   }
-  function endpointSafe(p: string) { return p; }
 
   // ---------- Deep Test 3b: reflected XSS ----------
   const xssPayload = `<svg onload=alert(1337)>`;
@@ -350,7 +366,11 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
       const res = await probe(url, { method: "GET", headers: { accept: "text/html,application/json" } });
       checksRun++;
       if (!res || res.status === 404) continue;
-      if (res.text.includes(xssPayload)) { hit = { payload: `GET ${cleanPath}?${param}=${xssPayload}`, res }; break; }
+      // Reflected XSS only counts in an HTML context. Reflection inside a
+      // JSON response is inert (browsers don't execute JSON as HTML) and
+      // flagging it produced false findings on secured JSON APIs.
+      const ct = res.headers.get("content-type") ?? "";
+      if (ct.includes("text/html") && res.text.includes(xssPayload)) { hit = { payload: `GET ${cleanPath}?${param}=${xssPayload}`, res }; break; }
     }
     if (hit) {
       addFinding({
@@ -477,18 +497,27 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
         forgeCandidates.push({ label: "weak-secret-forged", token: `${hsHeader}.${hsPayload}.${sig}` });
       }
       const forgeTargets = routes.filter((r) => SENSITIVE_RE.test(r.path) && r.method === "GET").slice(0, 2);
-      for (const cand of forgeCandidates) {
-        for (const route of forgeTargets) {
-          const path = fillParams(route.path);
+      for (const route of forgeTargets) {
+        const path = fillParams(route.path);
+        // Differential verification: forgery only counts if the SAME endpoint
+        // rejects unauthenticated requests. A public endpoint returning 200
+        // with any/no token is a broken-access matter, not token forgery.
+        const baseRes = await probe(`${base}${path}`, { method: "GET", headers: { accept: "application/json" } });
+        checksRun++;
+        if (baseRes && baseRes.status === 200 && hasRealData(baseRes.text)) {
+          progress.log("info", `GET ${path} is public (200 without token) — forgery test skipped`);
+          continue;
+        }
+        if (!baseRes || (baseRes.status !== 401 && baseRes.status !== 403)) continue;
+        for (const cand of forgeCandidates) {
           const res = await probe(`${base}${path}`, { method: "GET", headers: { accept: "application/json", authorization: `Bearer ${cand.token}` } });
           checksRun++;
-          const t = res?.text.trim() ?? "";
-          if (res && res.status === 200 && (t.startsWith("{") || t.startsWith("["))) {
+          if (res && res.status === 200 && hasRealData(res.text)) {
             addFinding({
               ref: `jwt-${findings.length}`, type: "jwt", severity: "CRITICAL",
               title: `Forged JWT Accepted (${cand.label === "alg=none" ? "alg=none" : "Weak Secret"}) on ${path}`,
               method: "GET", endpoint: path,
-              evidence: { payload: `GET ${path} with forged ${cand.label} Bearer token (role=admin)`, requests: 1, statusCodes: [res.status], responseSnippet: snippet(res.text), detail: "Server accepted a self-minted admin token without a valid signature from a trusted secret." },
+              evidence: { payload: `GET ${path} with forged ${cand.label} Bearer token (role=admin)`, requests: 1, statusCodes: [res.status], responseSnippet: snippet(res.text), detail: `Unauthenticated request was rejected (${baseRes.status}) but a self-minted admin token was accepted with data — signature validation is missing or not enforced.` },
               middlewares: route.middlewares,
             });
             jwtFindings++;
@@ -519,7 +548,9 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
         byName.set(name, { secure: /;\s*Secure\b/i.test(c), httpOnly: /;\s*HttpOnly\b/i.test(c), sameSite: /;\s*SameSite=/i.test(c) });
       }
     }
-    const sessionLike = [...byName.entries()].filter(([n]) => /sess|token|auth|jwt|sid|access/i.test(n) && (!byName.get(n)?.httpOnly || !byName.get(n)?.secure));
+    // Secure flag is only meaningful on HTTPS origins (browsers ignore it on http)
+    const needsSecure = checked.url.protocol === "https:";
+    const sessionLike = [...byName.entries()].filter(([n]) => /sess|token|auth|jwt|sid|access/i.test(n) && (!byName.get(n)?.httpOnly || (needsSecure && !byName.get(n)?.secure)));
     const otherWeak = [...byName.entries()].filter(([n]) => !/sess|token|auth|jwt|sid|access/i.test(n) && !byName.get(n)?.httpOnly);
     if (sessionLike.length) {
       addFinding({
@@ -561,7 +592,11 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
     for (const path of gqlTargets) {
       const res = await probe(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ query: "{__schema{types{name}}}" }) });
       checksRun++;
-      if (res && res.status === 200 && res.text.includes("__schema") && res.text.includes("types")) {
+      let gqlReal = false;
+      if (res && res.status === 200) {
+        try { const j = JSON.parse(res.text) as { data?: { __schema?: unknown } } | null; gqlReal = Boolean(j?.data?.__schema); } catch { /* not GraphQL JSON */ }
+      }
+      if (res && gqlReal) {
         gqlHit = true;
         addFinding({
           ref: `gql-${findings.length}`, type: "discovery", severity: "HIGH",
@@ -608,7 +643,9 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
         const u = withParams(cleanPath, { [param]: "http://169.254.169.254/latest/meta-data/" });
         const res = await probe(u, { method: "GET", headers: { accept: "application/json,text/html" } });
         checksRun++;
-        if (res && /ami-id|instance-id|iam\/security-credentials|latest\/meta-data/i.test(res.text)) {
+        // Require actual metadata CONTENT — an echoed request URL in an error
+        // message ("latest/meta-data") alone must never count as SSRF proof.
+        if (res && /ami-id|instance-id|iam\/security-credentials|AccessKeyId|SecretAccessKey/i.test(res.text)) {
           ssrfHits++;
           addFinding({
             ref: `ssrf-${findings.length}`, type: "ssrf", severity: "CRITICAL",
@@ -650,7 +687,9 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
   } else if (wants("headers")) {
     passedChecks.push("Content-Security-Policy and X-Frame-Options present");
   }
-  if (!h.get("strict-transport-security") && wants("hsts")) {
+  // HSTS is only defined for HTTPS origins — flagging its absence on plain
+  // http/localhost targets is noise, not a finding.
+  if (!h.get("strict-transport-security") && wants("hsts") && checked.url.protocol === "https:") {
     addFinding({
       ref: `hsts-${findings.length}`, type: "hsts", severity: "LOW",
       title: "Missing Strict-Transport-Security (HSTS)",
@@ -658,8 +697,8 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
       evidence: { statusCodes: [siteRes.status], detail: "HSTS header absent. Note: HSTS is ignored over plain http/localhost, but should be set in production behind HTTPS." },
       middlewares: [],
     });
-  } else {
-    passedChecks.push("Strict-Transport-Security present");
+  } else if (wants("hsts")) {
+    passedChecks.push(checked.url.protocol === "https:" ? "Strict-Transport-Security present" : "HSTS not applicable over plain HTTP");
   }
 
   const corsRes = wants("cors") ? await probe(`${base}/`, { method: "GET", headers: { origin: "https://evil-probe.example" } }) : null;
@@ -683,13 +722,9 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
       });
       progress.log("warn", `CORS reflects/wildcards origin with credentials (${acao})`);
     } else {
-      addFinding({
-        ref: `cors-${findings.length}`, type: "cors", severity: "LOW",
-        title: "Permissive CORS Access-Control-Allow-Origin",
-        method: "GET", endpoint: "/",
-        evidence: { payload: "GET / with Origin header", statusCodes: corsRes ? [corsRes.status] : [], detail: `Access-Control-Allow-Origin: ${acao} (no credentials) — tighten to an allowlist in production.` },
-        middlewares: [],
-      });
+      // Wildcard CORS WITHOUT credentials on a public API is intended behavior
+      // (public data, no credentialed reads possible) — not a finding.
+      passedChecks.push(`CORS allows ${acao} without credentials — no credentialed exposure`);
     }
   } else if (wants("cors")) {
     passedChecks.push("CORS does not wildcard/reflect arbitrary origins with credentials");
