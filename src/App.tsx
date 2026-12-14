@@ -372,7 +372,22 @@ function AuthView({ initialMode, go, onAuth }: { initialMode: "login" | "registe
   const [trialKey, setTrialKey] = useState<{ key: string; keyMasked: string } | null>(null);
   const [oauthStatus, setOauthStatus] = useState<{ github: boolean; google: boolean } | null>(null);
   useEffect(() => {
-    fetch(`${api.base}/api/auth/oauth/status`).then((r) => r.json()).then((j) => setOauthStatus({ github: Boolean(j.github), google: Boolean(j.google) })).catch(() => setOauthStatus({ github: false, google: false }));
+    // Retry: on Render free tier the backend may be asleep/redeploying on first
+    // hit — a single failed fetch must not permanently disable the OAuth buttons.
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = (attempt = 0) => {
+      fetch(`${api.base}/api/auth/oauth/status`)
+        .then((r) => r.json())
+        .then((j) => { if (!cancelled) setOauthStatus({ github: Boolean(j.github), google: Boolean(j.google) }); })
+        .catch(() => {
+          if (cancelled) return;
+          if (attempt < 5) timer = setTimeout(() => load(attempt + 1), 1500 * (attempt + 1));
+          else setOauthStatus({ github: false, google: false });
+        });
+    };
+    load();
+    return () => { cancelled = true; if (timer) clearTimeout(timer); };
   }, []);
   const [pendingAuth, setPendingAuth] = useState<{ user: { id: string; email: string; name: string | null }; token: string } | null>(null);
 
