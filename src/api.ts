@@ -32,6 +32,25 @@ export interface GeneratedKey {
 
 export interface DiscoveredRoute { method: string; path: string; middlewares: string[] }
 
+export interface GithubRepo {
+  id: number;
+  name: string;
+  fullName: string;
+  description: string;
+  language: string | null;
+  isPrivate: boolean;
+  htmlUrl: string;
+  homepage: string | null;
+  cloneUrl: string;
+  defaultBranch: string;
+  pushedAt: string | null;
+  updatedAt: string | null;
+  stars: number;
+  forks: number;
+  archived: boolean;
+  fork: boolean;
+}
+
 export interface Evidence {
   payload?: string;
   requests?: number;
@@ -151,6 +170,8 @@ export const api = {
       if (!r.ok) throw new Error(String(b.error ?? `GitHub PR failed (${r.status})`));
       return b as { prUrl: string; branch: string; number: number };
     }),
+  githubRepos: () =>
+    req<{ repos: GithubRepo[]; count: number }>("/api/github/repos"),
   passiveScan: (targetUrl: string) =>
     req<{ keyId: string; key: string; keyMasked: string; status: KeyStatus; targetUrl: string }>("/api/scans/passive", {
       method: "POST", body: JSON.stringify({ targetUrl }),

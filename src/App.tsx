@@ -3,11 +3,11 @@ import {
   ArrowRight, BookOpen, Bug, Check, ChevronDown, CircleCheck, Code, CreditCard, Download, EyeOff,
   FileText, Flame, FlaskConical, Gauge, History, KeyRound, LayoutDashboard, ListChecks, Lock,
   LoaderCircle, Menu, Play, Radar, RotateCcw, Shield, ShieldAlert, ShieldCheck, Sparkles,
-  Terminal, Trash2, TriangleAlert, X, Zap, LogOut, Globe, GitPullRequest,
+  Terminal, Trash2, TriangleAlert, X, Zap, LogOut, Globe, GitPullRequest, Star, ExternalLink,
 } from "lucide-react";
 import { CAPABILITY_TESTS, DOC_TABS, severityStyles } from "./data";
 import { CodeBlock, CopyBtn, DiffBlock, Logo, ScoreGauge, SectionHeading, StatusPill, Toast, copyText } from "./components";
-import { api, formatDate, getToken, setToken, type GeneratedKey, type KeyListItem, type ScanStatus, type Severity } from "./api";
+import { api, formatDate, getToken, setToken, type GeneratedKey, type GithubRepo, type KeyListItem, type ScanStatus, type Severity } from "./api";
 import { getLang, setLang, t, type Lang } from "./i18n";
 
 /* ------------------------------ routing ------------------------------ */
@@ -603,6 +603,13 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
   const [externalUrl, setExternalUrl] = useState("https://juice-shop.herokuapp.com");
   const [ciPlainToken, setCiPlainToken] = useState<string | null>(null);
   const [ciBusy, setCiBusy] = useState(false);
+  // "Mening loyihalarim" — GitHub repos (only when signed in with GitHub)
+  const [ghRepos, setGhRepos] = useState<GithubRepo[] | null>(null);
+  const [ghError, setGhError] = useState<string | null>(null);
+  const [ghLoading, setGhLoading] = useState(false);
+  const [ghFilter, setGhFilter] = useState("");
+  const [ghBusyRepo, setGhBusyRepo] = useState<string | null>(null);
+  const ghConnected = Boolean((user as { githubConnected?: boolean } | null)?.githubConnected);
   const termRef = useRef<HTMLDivElement>(null);
 
   // Auth guard: dashboard is private — only your own keys/reports are visible.
@@ -623,6 +630,32 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
   }, [user?.id]);
 
   useEffect(() => { void loadKeys(); }, [loadKeys]);
+
+  const loadGhRepos = useCallback(async () => {
+    setGhLoading(true);
+    try {
+      const r = await api.githubRepos();
+      setGhRepos(r.repos);
+      setGhError(null);
+      return true;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "GitHub loyihalari yuklanmadi";
+      if (msg.includes("not connected")) {
+        // Email/Google-only account: keep the section hidden entirely.
+        setGhRepos(null);
+        setGhError(null);
+      } else {
+        // GitHub user whose token expired/was revoked: show the section with the hint.
+        setGhRepos((prev) => prev ?? []);
+        setGhError(msg);
+      }
+      return false;
+    } finally {
+      setGhLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void loadGhRepos(); }, [loadGhRepos]);
 
   // Poll the active scan until it completes (report present) or the key burns.
   useEffect(() => {
@@ -720,6 +753,49 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
     } finally { setBusy(false); }
   };
 
+  const scrollToGenerated = () => {
+    requestAnimationFrame(() => document.getElementById("dh-generated-panel")?.scrollIntoView({ behavior: "smooth", block: "center" }));
+  };
+
+  // "Mening loyihalarim": free one-time key for this repo — user clones it,
+  // adds the SDK snippet, runs the app; handshake + probes start automatically.
+  const keyForRepo = async (repo: GithubRepo) => {
+    setGhBusyRepo(repo.fullName);
+    try {
+      const g = await api.generateKey(repo.fullName);
+      setGenerated(g);
+      setActiveKeyId(g.id);
+      setScan(null);
+      setProject(repo.name);
+      toast(`Kalit yaratildi (${repo.fullName}) — repo'ni clone qilib SDK snippet'ini qo'shing, ilovani ishga tushiring`);
+      await loadKeys();
+      scrollToGenerated();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Kalit yaratishda xato");
+    } finally { setGhBusyRepo(null); }
+  };
+
+  // Repo homepage (deployed site) bo'lsa — SDK'siz to'liq external DAST skan.
+  const scanRepoHome = async (repo: GithubRepo) => {
+    if (!repo.homepage) return;
+    setGhBusyRepo(repo.fullName);
+    try {
+      const r = await api.externalScan(repo.homepage);
+      setGenerated({
+        id: r.keyId, key: r.key, status: r.status,
+        projectName: `${repo.fullName} (${new URL(r.targetUrl).hostname})`,
+        createdAt: new Date().toISOString(), integration: { install: "", code: "", note: "" },
+      });
+      setActiveKeyId(r.keyId);
+      setScan(null);
+      toast(`Jonli sayt skani boshlandi: ${r.targetUrl} — monitor'da kuzating`);
+      await loadKeys();
+      requestAnimationFrame(() => document.querySelector(".dh-monitor-anchor")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Jonli sayt skani boshlanmadi");
+    } finally { setGhBusyRepo(null); }
+  };
+
   const genCiToken = async () => {
     setCiBusy(true);
     try {
@@ -758,6 +834,7 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
 
   const snippet = useMemo(() => snippetFor(framework, generated?.key ?? ""), [framework, generated?.key]);
   const readyCount = keys.filter((k) => k.status === "READY").length;
+  const ghFiltered = (ghRepos ?? []).filter((r) => !ghFilter.trim() || `${r.fullName} ${r.description} ${r.language ?? ""}`.toLowerCase().includes(ghFilter.trim().toLowerCase()));
   const scanning = scan?.status === "SCANNING";
   const doneSteps = scan ? scan.steps.filter((s) => s.status === "done").length : 0;
   const progress = scan ? Math.round(((doneSteps + (scan.steps.some((s) => s.status === "running") ? 0.5 : 0)) / Math.max(1, scan.steps.length)) * 100) : 0;
@@ -882,6 +959,77 @@ x-webhook-id: evt_… (idempotent)
 
               {tab === "overview" && (
                 <>
+                  {(ghConnected || ghRepos !== null) && (
+                    <section className="mt-6 bg-white border border-[#E2E8F0] rounded-2xl p-5 sm:p-6">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5">
+                          <span className="grid place-items-center w-9 h-9 rounded-lg bg-[#0F172A] text-white"><GitPullRequest size={18} /></span>
+                          <div>
+                            <h2 className="font-bold text-lg leading-tight">Mening loyihalarim</h2>
+                            <p className="text-xs text-[#94A3B8]">GitHub repositoriyalari · shu yerdan bepul kalit olib loyihangizni tekshiring</p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input value={ghFilter} onChange={(e) => setGhFilter(e.target.value)} placeholder="Loyihani qidirish…" className="w-[180px] text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg px-3 py-2 outline-none focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/15" />
+                          <button onClick={() => void loadGhRepos()} disabled={ghLoading} className="inline-flex items-center gap-1.5 text-sm font-semibold px-3 py-2 rounded-lg bg-white border border-[#E2E8F0] hover:border-[#2563EB] text-[#2563EB] disabled:opacity-40">
+                            {ghLoading ? <LoaderCircle size={14} className="animate-spin" /> : <RotateCcw size={14} />} Yangilash
+                          </button>
+                        </div>
+                      </div>
+
+                      {ghLoading && ghRepos === null ? (
+                        <div className="mt-5 flex items-center gap-2 text-sm text-[#475569]"><LoaderCircle size={16} className="animate-spin" /> GitHub loyihalari yuklanmoqda…</div>
+                      ) : ghError && (ghRepos === null || ghRepos.length === 0) ? (
+                        <div className="mt-5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 flex flex-col sm:flex-row sm:items-center gap-3">
+                          <div className="flex-1"><b>GitHub loyihalari yuklanmadi.</b> {ghError}</div>
+                          <button onClick={() => void loadGhRepos()} className="shrink-0 text-xs font-semibold px-3 py-2 rounded-lg bg-white border border-amber-300 hover:border-amber-500">Qayta urinish</button>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="mt-1.5 text-xs text-[#94A3B8]">{ghRepos?.length ?? 0} ta repo · oxirgi push bo'yicha saralangan</div>
+                          <div className="mt-4 grid sm:grid-cols-2 gap-3">
+                            {ghFiltered.map((repo) => (
+                              <div key={repo.id} className="rounded-xl border border-[#E2E8F0] p-4 hover:border-[#2563EB] transition-colors">
+                                <div className="flex items-start justify-between gap-2">
+                                  <a href={repo.htmlUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 font-bold text-sm text-[#0F172A] hover:text-[#2563EB] break-all">
+                                    {repo.name} <ExternalLink size={12} className="shrink-0 text-[#94A3B8]" />
+                                  </a>
+                                  <span className={`shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full border ${repo.isPrivate ? "bg-amber-50 border-amber-200 text-amber-700" : "bg-emerald-50 border-emerald-200 text-emerald-700"}`}>{repo.isPrivate ? "Private" : "Public"}</span>
+                                </div>
+                                <div className="mt-0.5 font-mono text-[11px] text-[#94A3B8] break-all">{repo.fullName}</div>
+                                {repo.description && <p className="mt-2 text-[13px] text-[#475569] leading-relaxed line-clamp-2">{repo.description}</p>}
+                                <div className="mt-2 flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px] text-[#94A3B8]">
+                                  {repo.language && <span className="font-semibold text-[#475569]">{repo.language}</span>}
+                                  <span className="inline-flex items-center gap-1"><Star size={12} /> {repo.stars}</span>
+                                  {repo.pushedAt && <span>yangilangan: {formatDate(repo.pushedAt)}</span>}
+                                  {repo.archived && <span className="font-semibold text-amber-600">archived</span>}
+                                </div>
+                                {repo.homepage && <div className="mt-1.5 font-mono text-[11px] text-[#2563EB] truncate" title={repo.homepage}>{repo.homepage}</div>}
+                                <div className="mt-3 flex flex-wrap gap-2">
+                                  <button onClick={() => void keyForRepo(repo)} disabled={ghBusyRepo === repo.fullName} className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white disabled:opacity-40">
+                                    {ghBusyRepo === repo.fullName ? <LoaderCircle size={13} className="animate-spin" /> : <KeyRound size={13} />} Tekshirish uchun kalit olish
+                                  </button>
+                                  {repo.homepage && (
+                                    <button onClick={() => void scanRepoHome(repo)} disabled={ghBusyRepo === repo.fullName} className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-lg bg-white border border-[#2563EB] text-[#2563EB] hover:bg-[#EFF6FF] disabled:opacity-40">
+                                      <Play size={13} /> Jonli saytni tekshirish
+                                    </button>
+                                  )}
+                                </div>
+                                <p className="mt-2 text-[11px] leading-relaxed text-[#94A3B8]">Kalit bilan: repo'ni clone qiling → SDK snippet'ini qo'shing → ilovani ishga tushiring, handshake avtomatik ketadi.</p>
+                              </div>
+                            ))}
+                          </div>
+                          {ghFiltered.length === 0 && (
+                            <div className="mt-4 rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] px-4 py-6 text-sm text-[#475569] text-center">
+                              {ghRepos?.length ? "So'rov bo'yicha repo topilmadi." : "GitHub hisobingizda repo topilmadi."}
+                            </div>
+                          )}
+                          {ghError && <div className="mt-3 text-xs text-red-600">{ghError}</div>}
+                        </>
+                      )}
+                    </section>
+                  )}
+
                   <section className="mt-6 bg-white border border-[#E2E8F0] rounded-2xl p-5 sm:p-6">
                     <div className="flex items-center gap-2.5">
                       <span className="grid place-items-center w-9 h-9 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] text-[#2563EB]"><Radar size={18} /></span>
@@ -939,7 +1087,7 @@ x-webhook-id: evt_… (idempotent)
                     </div>
 
                     {generated ? (
-                      <div className="mt-4 rounded-xl bg-[#0B1220] border border-[#1E293B] px-4 py-3.5 flex flex-wrap items-center gap-3">
+                      <div id="dh-generated-panel" className="mt-4 rounded-xl bg-[#0B1220] border border-[#1E293B] px-4 py-3.5 flex flex-wrap items-center gap-3">
                         <span className="font-mono text-sm sm:text-[15px] font-semibold text-white break-all flex-1 min-w-[200px]">{generated.key}</span>
                         <CopyBtn text={generated.key} label="Copy Key" dark toast={toast} />
                         {scan?.status === "EXPIRED" ? <StatusPill tone="red"><Flame size={11} /> EXPIRED (USED)</StatusPill>
@@ -967,7 +1115,7 @@ x-webhook-id: evt_… (idempotent)
                   </section>
 
                   {/* Live scan monitor — real backend state */}
-                  <section className="mt-5 bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
+                  <section className="dh-monitor-anchor mt-5 bg-white border border-[#E2E8F0] rounded-2xl overflow-hidden">
                     <div className="px-5 sm:px-6 py-4 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3">
                       <h3 className="font-bold flex items-center gap-2"><Terminal size={17} className="text-[#2563EB]" /> {t('dash_monitor')}</h3>
                       {scan?.status === "EXPIRED" ? <StatusPill tone="red"><Flame size={11} /> KEY BURNED</StatusPill>

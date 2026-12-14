@@ -621,6 +621,52 @@ app.get("/api/badge/:keyId.svg", async (req, res) => {
 });
 
 /**
+ * List the signed-in user's own GitHub repositories ("Mening loyihalarim").
+ * Uses the encrypted OAuth token stored at GitHub sign-in (or a per-request
+ * x-github-token PAT). The token never leaves the server. Upstream failures
+ * are 502 (never 401) so the frontend doesn't wipe the DebugHunter session.
+ */
+app.get("/api/github/repos", requireAuth, rateLimit(10), async (req: AuthenticatedRequest, res) => {
+  let token = req.header("x-github-token") || "";
+  if (!token && req.userId) {
+    const me = await getUserById(req.userId);
+    token = decryptSecret(me?.githubAccessTokenEnc ?? null) ?? "";
+  }
+  if (!token) return res.status(400).json({ error: "GitHub is not connected for this account — sign in with GitHub (Continue with GitHub) so your projects can be listed here." });
+  try {
+    const r = await fetch("https://api.github.com/user/repos?type=owner&per_page=100&sort=pushed&direction=desc", {
+      headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "user-agent": "DebugHunter" },
+    });
+    const data = await r.json().catch(() => ({})) as any;
+    if (!r.ok) {
+      const hint = r.status === 401 ? "GitHub token expired or revoked — sign in again with GitHub." : `GitHub API ${r.status}: ${data?.message ?? "request failed"}`;
+      return res.status(502).json({ error: hint });
+    }
+    const repos = (Array.isArray(data) ? data : []).map((x: any) => ({
+      id: x.id,
+      name: x.name,
+      fullName: x.full_name,
+      description: x.description ?? "",
+      language: x.language ?? null,
+      isPrivate: Boolean(x.private),
+      htmlUrl: x.html_url,
+      homepage: typeof x.homepage === "string" && x.homepage.trim() ? x.homepage.trim() : null,
+      cloneUrl: x.clone_url,
+      defaultBranch: x.default_branch ?? "main",
+      pushedAt: x.pushed_at ?? x.updated_at ?? null,
+      updatedAt: x.updated_at ?? null,
+      stars: x.stargazers_count ?? 0,
+      forks: x.forks_count ?? 0,
+      archived: Boolean(x.archived),
+      fork: Boolean(x.fork),
+    }));
+    return res.json({ repos, count: repos.length });
+  } catch (e) {
+    return res.status(502).json({ error: e instanceof Error ? e.message : "GitHub request failed" });
+  }
+});
+
+/**
  * Create a real GitHub PR containing AI fix proposals.
  * The caller supplies a fine-grained PAT per-request (x-github-token header);
  * the token is used for this request only and never stored.
