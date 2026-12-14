@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 import { CAPABILITY_TESTS, DOC_TABS, severityStyles } from "./data";
 import { CodeBlock, CopyBtn, DiffBlock, Logo, ScoreGauge, SectionHeading, StatusPill, Toast, copyText } from "./components";
-import { api, formatDate, setToken, type GeneratedKey, type KeyListItem, type ScanStatus, type Severity } from "./api";
+import { api, formatDate, getToken, setToken, type GeneratedKey, type KeyListItem, type ScanStatus, type Severity } from "./api";
 import { getLang, setLang, t, type Lang } from "./i18n";
 
 /* ------------------------------ routing ------------------------------ */
@@ -606,7 +606,8 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
   const termRef = useRef<HTMLDivElement>(null);
 
   // Auth guard: dashboard is private — only your own keys/reports are visible.
-  useEffect(() => { if (!user) go("/login"); }, [user, go]);
+  // Don't bounce while an OAuth session adoption is in flight (token present, profile loading).
+  useEffect(() => { if (!user && !getToken()) go("/login"); }, [user, go]);
 
   const loadKeys = useCallback(async () => {
     try {
@@ -619,7 +620,7 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
       setBackendOnline(false);
       return false;
     }
-  }, []);
+  }, [user?.id]);
 
   useEffect(() => { void loadKeys(); }, [loadKeys]);
 
@@ -1661,17 +1662,20 @@ export default function App() {
   }, []);
 
   // OAuth landing (redirects to /dashboard?token=…&gh_token=…): adopt the session.
+  // main.tsx already stored the token pre-render and stripped the URL; the
+  // sessionStorage flag tells us a landing happened — load the profile now.
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const tk = params.get("token");
-    if (!tk) return;
-    setToken(tk);
-    const gh = params.get("gh_token");
-    if (gh) { try { localStorage.setItem("dh_gh_token", gh); } catch { /* noop */ } }
+    let adopted = false;
+    try { adopted = sessionStorage.getItem("dh_oauth_landing") === "1"; if (adopted) sessionStorage.removeItem("dh_oauth_landing"); } catch { /* noop */ }
+    const tk = new URLSearchParams(window.location.search).get("token");
+    if (!adopted && !tk) return;
+    if (tk) setToken(tk);
     void api.me().then((r) => {
       if (r.user) {
         setUser(r.user);
         try { localStorage.setItem("dh_user", JSON.stringify(r.user)); } catch { /* noop */ }
+      } else {
+        setToken(null);
       }
       window.history.replaceState({}, "", window.location.pathname);
     }).catch(() => undefined);

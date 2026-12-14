@@ -102,10 +102,12 @@ export interface AuthUser { id: string; email: string; name: string | null; gith
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const headers: Record<string, string> = { "content-type": "application/json" };
   const token = getToken();
-  if (token && !path.startsWith("/api/auth")) headers.authorization = `Bearer ${token}`;
+  // Only login/register are anonymous; /api/auth/me MUST send the bearer token.
+  const isAnonymousAuth = path.startsWith("/api/auth/login") || path.startsWith("/api/auth/register");
+  if (token && !isAnonymousAuth) headers.authorization = `Bearer ${token}`;
   const res = await fetch(`${API_BASE}${path}`, { headers, ...init });
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (res.status === 401 && !path.startsWith("/api/auth")) {
+  if (res.status === 401 && !isAnonymousAuth) {
     setToken(null);
     window.dispatchEvent(new Event("dh:unauthorized"));
   }
