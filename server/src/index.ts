@@ -359,7 +359,9 @@ app.post("/api/ci/scan", requireAuth, rateLimit(20), async (req: AuthenticatedRe
 app.post("/api/keys/generate", requireAuth, rateLimit(20), async (req: AuthenticatedRequest, res) => {
   const projectName = typeof req.body?.projectName === "string" ? req.body.projectName : "unnamed-project";
   const { auditKey: row, secret } = await generateAuditKey(projectName, req.userId ?? null);
-  const serverUrl = `http://127.0.0.1:${PORT}`;
+  // Public base URL of THIS backend (what the user's app must reach for handshake).
+  // Behind a proxy (Render) trust-proxy gives the https origin; override with PUBLIC_BASE_URL.
+  const serverUrl = (process.env.PUBLIC_BASE_URL || `${req.protocol}://${req.get("host")}`).replace(/\/$/, "");
   res.status(201).json({
     id: row.id,
     key: secret,
