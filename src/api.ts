@@ -176,7 +176,9 @@ export const api = {
       return b as { prUrl: string; branch: string; number: number };
     }),
   githubRepos: () =>
-    req<{ repos: GithubRepo[]; count: number }>("/api/github/repos"),
+    req<{ repos: GithubRepo[]; count: number; connected?: boolean; expired?: boolean; message?: string }>("/api/github/repos"),
+  attackCatalog: () =>
+    req<{ total: number; active: number; passive: number; manual: number; attacks: Array<{ id: number; name: string; category: string; severity: Severity; cwe: string; mode: string }> }>("/api/attacks/catalog"),
   // "Loyihani tekshirish": full audit of a GitHub repo, run entirely
   // server-side (static source analysis + full live DAST when a live URL is
   // available — repo homepage or the user-supplied one).

@@ -574,15 +574,31 @@ async function runExternalScan(keyId: string, targetUrl: string, opts: { routes?
 }
 
 /**
+ * Normalize a user-typed target: "example.com" / "localhost:3000/path" get a
+ * scheme (https, or http for loopback) instead of failing URL parsing with a
+ * 400. Returns null only for genuinely unparsable input.
+ */
+export function normalizeTargetUrl(raw: string): URL | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(trimmed)
+    ? trimmed
+    : /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])(:\d+)?(\/|$)/.test(trimmed)
+      ? `http://${trimmed}`
+      : `https://${trimmed}`;
+  try { return new URL(withScheme); } catch { return null; }
+}
+
+/**
  * External DAST scan: probe a public URL directly (no SDK). For your own
  * deployed/staging apps and intentional playgrounds — never third parties
  * without permission. The caller confirms ownership via the ToS-checked
  * account; SSRF guard blocks private targets in production mode.
  */
 app.post("/api/scans/external", requireAuth, rateLimit(10), async (req: AuthenticatedRequest, res) => {
-  const targetUrl = typeof req.body?.targetUrl === "string" ? req.body.targetUrl.trim() : "";
-  let parsed: URL;
-  try { parsed = new URL(targetUrl); } catch { return res.status(400).json({ error: "Invalid targetUrl" }); }
+  const targetUrl = typeof req.body?.targetUrl === "string" ? req.body.targetUrl : "";
+  const parsed = normalizeTargetUrl(targetUrl);
+  if (!parsed) return res.status(400).json({ error: "Invalid targetUrl — enter a valid host or URL (e.g. example.com or https://app.example.com)" });
   if (!["http:", "https:"].includes(parsed.protocol)) return res.status(400).json({ error: "Only http/https URLs are supported" });
   try {
     await assertPublicTarget(parsed.toString(), envAllowsPrivateTargets());
@@ -649,7 +665,9 @@ app.get("/api/github/repos", requireAuth, rateLimit(10), async (req: Authenticat
     const me = await getUserById(req.userId);
     token = decryptSecret(me?.githubAccessTokenEnc ?? null) ?? "";
   }
-  if (!token) return res.status(400).json({ error: "GitHub is not connected for this account — sign in with GitHub (Continue with GitHub) so your projects can be listed here." });
+  // Expected states are 200 (not 4xx) so the dashboard console stays clean:
+  // "not connected" is information the UI renders, not a request failure.
+  if (!token) return res.json({ repos: [], count: 0, connected: false, message: "GitHub is not connected for this account — sign in with GitHub (Continue with GitHub) so your projects can be listed here." });
   try {
     const r = await fetch("https://api.github.com/user/repos?type=owner&per_page=100&sort=pushed&direction=desc", {
       headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "user-agent": "DebugHunter" },
@@ -657,7 +675,7 @@ app.get("/api/github/repos", requireAuth, rateLimit(10), async (req: Authenticat
     const data = await r.json().catch(() => ({})) as any;
     if (!r.ok) {
       const hint = r.status === 401 ? "GitHub token expired or revoked — sign in again with GitHub." : `GitHub API ${r.status}: ${data?.message ?? "request failed"}`;
-      return res.status(502).json({ error: hint });
+      return res.json({ repos: [], count: 0, connected: true, expired: r.status === 401, message: hint });
     }
     const repos = (Array.isArray(data) ? data : []).map((x: any) => ({
       id: x.id,
@@ -677,9 +695,11 @@ app.get("/api/github/repos", requireAuth, rateLimit(10), async (req: Authenticat
       archived: Boolean(x.archived),
       fork: Boolean(x.fork),
     }));
-    return res.json({ repos, count: repos.length });
+    return res.json({ repos, count: repos.length, connected: true });
   } catch (e) {
-    return res.status(502).json({ error: e instanceof Error ? e.message : "GitHub request failed" });
+    // Network-level GitHub failure: still 200-shaped so the UI renders the
+    // message inline instead of a console error + wiped state.
+    return res.json({ repos: [], count: 0, connected: true, message: e instanceof Error ? e.message : "GitHub request failed" });
   }
 });
 
@@ -699,7 +719,8 @@ app.post("/api/github/scan", requireAuth, rateLimit(5), async (req: Authenticate
   let liveUrl: string | undefined;
   if (liveUrlRaw) {
     try {
-      const u = new URL(liveUrlRaw);
+      const u = normalizeTargetUrl(liveUrlRaw);
+      if (!u) return res.status(400).json({ error: "Invalid liveUrl — enter a valid host or URL" });
       if (!["http:", "https:"].includes(u.protocol)) return res.status(400).json({ error: "liveUrl must be an http(s) URL" });
       liveUrl = u.toString();
       await assertPublicTarget(liveUrl, envAllowsPrivateTargets());
@@ -975,9 +996,9 @@ async function runPassiveScanForKey(keyId: string, targetUrl: string): Promise<v
  * No brute-force, injection or access-control probes are ever sent here.
  */
 app.post("/api/scans/passive", requireAuth, async (req: AuthenticatedRequest, res) => {
-  const targetUrl = typeof req.body?.targetUrl === "string" ? req.body.targetUrl.trim() : "";
-  let parsed: URL;
-  try { parsed = new URL(targetUrl); } catch { return res.status(400).json({ error: "Invalid targetUrl" }); }
+  const targetUrl = typeof req.body?.targetUrl === "string" ? req.body.targetUrl : "";
+  const parsed = normalizeTargetUrl(targetUrl);
+  if (!parsed) return res.status(400).json({ error: "Invalid targetUrl — enter a valid host or URL (e.g. example.com or https://app.example.com)" });
   if (!["http:", "https:"].includes(parsed.protocol)) return res.status(400).json({ error: "Only http/https URLs are supported" });
   const projectName = typeof req.body?.projectName === "string" && req.body.projectName.trim()
     ? req.body.projectName : `${parsed.hostname} (passive audit)`;

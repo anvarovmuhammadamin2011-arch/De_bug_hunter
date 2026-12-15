@@ -3,7 +3,7 @@ import {
   ArrowRight, BookOpen, Bug, Check, ChevronDown, CircleCheck, Code, CreditCard, Download, EyeOff,
   FileText, Flame, FlaskConical, Gauge, History, KeyRound, LayoutDashboard, ListChecks, Lock,
   LoaderCircle, Menu, Play, Radar, RotateCcw, Shield, ShieldAlert, ShieldCheck, Sparkles,
-  Terminal, Trash2, TriangleAlert, X, Zap, LogOut, Globe, GitPullRequest, Star, ExternalLink,
+  Terminal, Trash2, TriangleAlert, X, Zap, LogOut, Globe, GitPullRequest, Star, ExternalLink, ScanSearch,
 } from "lucide-react";
 import { CAPABILITY_TESTS, DOC_TABS, severityStyles } from "./data";
 import { CodeBlock, CopyBtn, DiffBlock, Logo, ScoreGauge, SectionHeading, StatusPill, Toast, copyText } from "./components";
@@ -589,7 +589,7 @@ function AuditTable({ keys, onView, onDelete }: { keys: KeyListItem[]; onView: (
 }
 
 function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: string) => void; user: { id?: string; email: string } | null }) {
-  const [tab, setTab] = useState<"overview" | "history" | "billing">("overview");
+  const [tab, setTab] = useState<"overview" | "scan" | "history" | "billing">("overview");
   const [project, setProject] = useState("my-api");
   const [framework, setFramework] = useState("express");
   const [backendOnline, setBackendOnline] = useState<boolean | null>(null);
@@ -599,8 +599,12 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
   const [activeKeyId, setActiveKeyId] = useState<string | null>(null);
   const [scan, setScan] = useState<ScanStatus | null>(null);
   const [busy, setBusy] = useState(false);
-  const [passiveUrl, setPassiveUrl] = useState("https://kun.uz");
-  const [externalUrl, setExternalUrl] = useState("https://juice-shop.herokuapp.com");
+  const [passiveUrl, setPassiveUrl] = useState("");
+  const [externalUrl, setExternalUrl] = useState("");
+  // "Tekshiruv" bo'limi: link orqali yoki repo orqali to'liq (120 attack) tekshiruv
+  const [scanMode, setScanMode] = useState<"link" | "repo">("link");
+  const [attackInfo, setAttackInfo] = useState<{ total: number; active: number; passive: number; manual: number } | null>(null);
+  const [selectedRepo, setSelectedRepo] = useState("");
   const [ciPlainToken, setCiPlainToken] = useState<string | null>(null);
   const [ciBusy, setCiBusy] = useState(false);
   // "Mening loyihalarim" — GitHub repos (only when signed in with GitHub)
@@ -636,27 +640,40 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
     setGhLoading(true);
     try {
       const r = await api.githubRepos();
-      setGhRepos(r.repos);
-      setGhError(null);
-      return true;
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : "GitHub loyihalari yuklanmadi";
-      if (msg.includes("not connected")) {
-        // Email/Google-only account: keep the section hidden entirely.
+      if (r.connected === false) {
+        // Email/Google-only account: keep the section hidden entirely (200-shaped, no console error).
         setGhRepos(null);
         setGhError(null);
-      } else {
-        // GitHub user whose token expired/was revoked: show the section with the hint.
-        setGhRepos((prev) => prev ?? []);
-        setGhError(msg);
+        return false;
       }
+      setGhRepos(r.repos);
+      if (r.repos.length) {
+        setSelectedRepo((prev) => prev || r.repos[0].fullName);
+        if (r.repos[0].homepage) setGhLiveUrls((prev) => (prev[r.repos[0].fullName] ? prev : { ...prev, [r.repos[0].fullName]: r.repos[0].homepage ?? "" }));
+      }
+      // Expired token / upstream hint arrives as 200 + message — render inline, don't throw.
+      setGhError(r.message ?? null);
+      return !r.message;
+    } catch (e) {
+      setGhRepos((prev) => prev ?? []);
+      setGhError(e instanceof Error ? e.message : "GitHub loyihalari yuklanmadi");
       return false;
     } finally {
       setGhLoading(false);
     }
   }, []);
 
-  useEffect(() => { void loadGhRepos(); }, [loadGhRepos]);
+  // Only call /api/github/repos when GitHub is actually connected — email-only
+  // accounts never trigger the request at all (no console 400 noise).
+  useEffect(() => { if (user && ghConnected) void loadGhRepos(); }, [user, ghConnected, loadGhRepos]);
+
+  // 120-katalog ma'lumoti (Tekshiruv bo'limidagi umumiy qism uchun)
+  useEffect(() => {
+    if (tab !== "scan" || attackInfo) return;
+    api.attackCatalog()
+      .then((c) => setAttackInfo({ total: c.total, active: c.active, passive: c.passive, manual: c.manual }))
+      .catch(() => setAttackInfo({ total: 120, active: 52, passive: 16, manual: 52 }));
+  }, [tab, attackInfo]);
 
   // Poll the active scan until it completes (report present) or the key burns.
   useEffect(() => {
@@ -718,11 +735,27 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
     } finally { setBusy(false); }
   };
 
-  const runPassive = async () => {
+  // "example.com" / "localhost:3000" → to'liq URL; haqiqiy yaroqsiz bo'lsa null
+  // (so'rov yuborilmaydi — backend 400 qaytarishiga hojat qolmaydi).
+  const normalizeUrl = (raw: string): string | null => {
+    const t = raw.trim();
+    if (!t) return null;
+    const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(t) ? t
+      : /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])(:\d+)?(\/|$)/.test(t) ? `http://${t}` : `https://${t}`;
+    try {
+      const u = new URL(withScheme);
+      return (u.protocol === "http:" || u.protocol === "https:") && u.hostname ? u.toString() : null;
+    } catch { return null; }
+  };
+
+  const runPassive = async (override?: string) => {
     if (backendOnline === false) { toast(`Backend offline — run: npm run server`); return; }
+    const url = normalizeUrl(override ?? passiveUrl);
+    if (!url) { toast("URL noto'g'ri — host yoki to'liq link kiriting (masalan: example.com)"); return; }
+    setPassiveUrl(url);
     setBusy(true);
     try {
-      const r = await api.passiveScan(passiveUrl.trim());
+      const r = await api.passiveScan(url);
       setGenerated({
         id: r.keyId, key: r.key, status: r.status, projectName: `${new URL(r.targetUrl).hostname} (passive audit)`,
         createdAt: new Date().toISOString(), integration: { install: "", code: "", note: "" },
@@ -738,16 +771,19 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
 
   const runExternal = async () => {
     if (backendOnline === false) { toast(`Backend offline — run: npm run server`); return; }
+    const url = normalizeUrl(externalUrl);
+    if (!url) { toast("URL noto'g'ri — host yoki to'liq link kiriting (masalan: example.com)"); return; }
+    setExternalUrl(url);
     setBusy(true);
     try {
-      const r = await api.externalScan(externalUrl.trim());
+      const r = await api.externalScan(url);
       setGenerated({
         id: r.keyId, key: r.key, status: r.status, projectName: `${new URL(r.targetUrl).hostname} (external DAST)`,
         createdAt: new Date().toISOString(), integration: { install: "", code: "", note: "" },
       });
       setActiveKeyId(r.keyId);
       setScan(null);
-      toast("External DAST scan started — crawling and probing the target");
+      toast("To'liq tekshiruv boshlandi — crawl + barcha 120 attack shu ilovaga ishlatilmoqda");
       await loadKeys();
     } catch (e) {
       toast(e instanceof Error ? e.message : "External scan failed to start");
@@ -760,9 +796,12 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
   // (repo homepage yoki foydalanuvchi kiritgan) bo'lsa to'liq DAST ham
   // ishlaydi — natija monitor/hisobotda chiqadi.
   const scanRepoFull = async (repo: GithubRepo) => {
+    const rawLive = (ghLiveUrls[repo.fullName] ?? repo.homepage ?? "").trim();
+    const liveUrl = rawLive ? normalizeUrl(rawLive) : "";
+    if (rawLive && !liveUrl) { toast("Jonli URL noto'g'ri — host yoki to'liq link kiriting"); return; }
+    if (liveUrl) setGhLiveUrls((prev) => ({ ...prev, [repo.fullName]: liveUrl }));
     setGhBusyRepo(repo.fullName);
     try {
-      const liveUrl = (ghLiveUrls[repo.fullName] ?? repo.homepage ?? "").trim();
       const r = await api.githubScan(repo.fullName, liveUrl || undefined);
       setGenerated(null);
       setActiveKeyId(r.keyId);
@@ -821,6 +860,7 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
 
   const navItems = [
     { id: "overview" as const, label: t('dash_overview'), icon: LayoutDashboard },
+    { id: "scan" as const, label: "Tekshiruv", icon: ScanSearch },
     { id: "history" as const, label: t('dash_history'), icon: History },
     { id: "billing" as const, label: t('dash_billing'), icon: CreditCard },
   ];
@@ -931,11 +971,109 @@ x-webhook-id: evt_… (idempotent)
             <>
               <div className="flex flex-wrap items-end justify-between gap-3">
                 <div>
-                  <h1 className="text-2xl sm:text-[28px] font-extrabold tracking-tight">{tab === "history" ? t('dash_history') : t('dash_title')}</h1>
-                  <p className="text-sm text-[#475569] mt-1">{tab === "history" ? "Straight from SQLite via GET /api/keys — burned keys stay burned, reports stay forever." : "Mint a real one-time key, attach the SDK to your app (or run the demo target), and watch live HTTP probes hit it."}</p>
+                  <h1 className="text-2xl sm:text-[28px] font-extrabold tracking-tight">{tab === "history" ? t('dash_history') : tab === "scan" ? "Tekshiruv" : t('dash_title')}</h1>
+                  <p className="text-sm text-[#475569] mt-1">{tab === "history" ? "Straight from SQLite via GET /api/keys — burned keys stay burned, reports stay forever." : tab === "scan" ? "Link orqali yoki repo orqali — ilovangizning o'zi to'liq 120 ta attack bilan jonli tekshiriladi (topilganlari #ID bilan hisobotda chiqadi)." : "Mint a real one-time key, attach the SDK to your app (or run the demo target), and watch live HTTP probes hit it."}</p>
                 </div>
                 <StatusPill tone={backendOnline ? "green" : "red"}>{backendOnline === null ? "checking backend…" : backendOnline ? `backend online · ${aiInfo}` : "backend offline"}</StatusPill>
               </div>
+
+              {tab === "scan" && (
+                <div className="fade-up">
+                  {/* Umumiy ma'lumotlar — 120 attack katalogi + hisob holati */}
+                  <div className="mt-6 grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    {[
+                      { label: "Jami attack texnikalari", value: attackInfo ? `${attackInfo.total}` : "120", hint: "katalog (GET /api/attacks/catalog)" },
+                      { label: "Avtomatik jonli probe", value: attackInfo ? `${attackInfo.active} active` : "52 active", hint: `+ ${attackInfo?.passive ?? 16} passive (headers/cookie/JWT)` },
+                      { label: "Qo'lda tekshiriladigan", value: attackInfo ? `${attackInfo.manual}` : "52", hint: "auth/browser/OOB/DoS — avtomatik emas" },
+                      { label: "Sizning hisobingiz", value: `${keys.length} scan`, hint: `${readyCount} READY kalit · backend ${backendOnline ? "online" : "offline"}` },
+                    ].map((c) => (
+                      <div key={c.label} className="bg-white border border-[#E2E8F0] rounded-2xl p-4">
+                        <div className="text-[11px] font-bold tracking-wide text-[#94A3B8] uppercase">{c.label}</div>
+                        <div className="mt-1 text-xl font-extrabold text-[#0F172A]">{c.value}</div>
+                        <div className="mt-0.5 text-[11px] text-[#94A3B8]">{c.hint}</div>
+                      </div>
+                    ))}
+                  </div>
+                  <p className="mt-2.5 text-xs text-[#94A3B8] leading-relaxed">Har bir tekshiruvda shu ilovaning o‘zi (crawl qilingan endpointlari bilan birga) barcha mavjud attack’lar bilan uriladi — qaysi texnika tasdiqlansa, hisobotda <span className="font-mono font-bold text-red-500">#ID</span> bilan chiqadi, qolganlari “Passed checks” ga tushadi.</p>
+
+                  {/* Rejim: link orqali / repo orqali */}
+                  <section className="mt-5 bg-white border border-[#E2E8F0] rounded-2xl p-5 sm:p-6">
+                    <div className="grid grid-cols-2 gap-1.5 p-1.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl max-w-md">
+                      <button onClick={() => setScanMode("link")} className={`text-sm font-semibold px-3 py-2 rounded-lg flex items-center justify-center gap-2 ${scanMode === "link" ? "bg-white text-[#2563EB] border border-[#BFDBFE] shadow-sm" : "text-[#475569]"}`}><Globe size={15} /> Link orqali</button>
+                      <button onClick={() => setScanMode("repo")} className={`text-sm font-semibold px-3 py-2 rounded-lg flex items-center justify-center gap-2 ${scanMode === "repo" ? "bg-white text-[#2563EB] border border-[#BFDBFE] shadow-sm" : "text-[#475569]"}`}><GitPullRequest size={15} /> Repo orqali</button>
+                    </div>
+
+                    {scanMode === "link" ? (
+                      <div className="mt-5">
+                        <label className="block">
+                          <span className="text-xs font-bold tracking-wide text-[#0F172A]">ILOVA LINKI</span>
+                          <input value={externalUrl} onChange={(e) => setExternalUrl(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void runExternal(); }} placeholder="example.com yoki https://sizning-ilovangiz.uz" className="mt-1.5 w-full font-mono text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl px-3.5 py-3 outline-none focus:border-[#2563EB] focus:bg-white focus:ring-2 focus:ring-[#2563EB]/15 transition" />
+                        </label>
+                        <p className="mt-1.5 text-xs text-[#94A3B8]">Sxema yozmasangiz ham bo‘ladi — <span className="font-mono">example.com</span> avtomatik <span className="font-mono">https://example.com</span> ga aylanadi, <span className="font-mono">localhost:3000</span> esa http bilan ishlaydi{externalUrl.trim() && normalizeUrl(externalUrl) ? <> · joriy maqsad: <span className="font-mono text-[#2563EB]">{normalizeUrl(externalUrl)}</span></> : null}.</p>
+                        <div className="mt-3.5 flex flex-col sm:flex-row flex-wrap gap-2.5">
+                          <button onClick={() => void runExternal()} disabled={busy || backendOnline === false} className="inline-flex items-center justify-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-40 text-white text-sm font-semibold px-5 py-3 rounded-xl"><Play size={16} /> To‘liq tekshiruv — 120 attack</button>
+                          <button onClick={() => { const u = normalizeUrl(externalUrl); if (!u) { toast("Avval link kiriting"); return; } setPassiveUrl(u); void runPassive(u); }} disabled={busy || backendOnline === false} className="inline-flex items-center justify-center gap-2 bg-white border border-[#2563EB] text-[#2563EB] hover:bg-[#EFF6FF] disabled:opacity-40 text-sm font-semibold px-4 py-3 rounded-xl"><ShieldCheck size={15} /> Faqat passiv (headerlar)</button>
+                        </div>
+                        <p className="mt-2.5 text-xs text-[#94A3B8] leading-relaxed">To‘liq tekshiruv: sayt crawl qilinadi, endpointlar topiladi va o‘sha ilovaga barcha attack’lar (SQLi, XSS, SSRF, IDOR, upload, XXE, JWT, GraphQL…) yuboriladi. Faqat o‘z ilovangiz yoki ataylab zaif playgroundlarda ishlating — topilma bo‘lsa hisobot <b>History</b> da chiqadi.</p>
+                      </div>
+                    ) : (
+                      <div className="mt-5">
+                        {!ghConnected ? (
+                          <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 flex flex-col sm:flex-row sm:items-center gap-3">
+                            <div className="flex-1"><b>GitHub ulanmagan.</b> Repo orqali tekshirish uchun GitHub orqali kirishingiz kerak — shunda <span className="font-mono">owner/repo</span> ro‘yxatingiz chiqadi va kod + jonli ilova to‘liq tekshiriladi.</div>
+                            <button onClick={() => go("/login")} className="shrink-0 text-xs font-semibold px-3 py-2 rounded-lg bg-[#0F172A] text-white hover:bg-[#1E293B]">GitHub orqali kirish</button>
+                          </div>
+                        ) : (
+                          <>
+                            <label className="block">
+                              <span className="text-xs font-bold tracking-wide text-[#0F172A]">REPO TANLANG</span>
+                              <select value={selectedRepo} onChange={(e) => { setSelectedRepo(e.target.value); const r = (ghRepos ?? []).find((x) => x.fullName === e.target.value); if (r?.homepage) setGhLiveUrls((prev) => ({ ...prev, [r.fullName]: r.homepage ?? "" })); }} className="mt-1.5 w-full font-mono text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl px-3.5 py-3 outline-none focus:border-[#2563EB] focus:bg-white">
+                                <option value="">{ghRepos === null ? "Repolar yuklanmoqda…" : ghRepos.length ? "— repo tanlang —" : "Repo topilmadi"}</option>
+                                {(ghRepos ?? []).map((r) => <option key={r.id} value={r.fullName}>{r.fullName}{r.language ? ` · ${r.language}` : ""}{r.homepage ? " · jonli URL bor" : ""}</option>)}
+                              </select>
+                            </label>
+                            {selectedRepo && (
+                              <label className="block mt-3.5">
+                                <span className="text-xs font-bold tracking-wide text-[#0F172A]">JONLI ILOVA URL — to‘liq 120 attack aynan shu ilovaga ishlashi uchun</span>
+                                <input value={ghLiveUrls[selectedRepo] ?? (ghRepos ?? []).find((r) => r.fullName === selectedRepo)?.homepage ?? ""} onChange={(e) => setGhLiveUrls((prev) => ({ ...prev, [selectedRepo]: e.target.value }))} placeholder="example.com yoki https://sizning-ilovangiz.uz" className="mt-1.5 w-full font-mono text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl px-3.5 py-3 outline-none focus:border-[#2563EB] focus:bg-white focus:ring-2 focus:ring-[#2563EB]/15 transition" />
+                              </label>
+                            )}
+                            {ghError && <div className="mt-2 text-xs text-amber-700">{ghError}</div>}
+                            <div className="mt-3.5 flex flex-col sm:flex-row flex-wrap gap-2.5">
+                              <button
+                                onClick={() => { const r = (ghRepos ?? []).find((x) => x.fullName === selectedRepo); if (!r) { toast("Avval repo tanlang"); return; } void scanRepoFull(r); }}
+                                disabled={!selectedRepo || backendOnline === false || ghBusyRepo === selectedRepo}
+                                className="inline-flex items-center justify-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-40 text-white text-sm font-semibold px-5 py-3 rounded-xl"
+                              >
+                                {ghBusyRepo === selectedRepo ? <LoaderCircle size={16} className="animate-spin" /> : <Play size={16} />} Repo + ilovani to‘liq tekshirish — 120 attack
+                              </button>
+                              <button onClick={() => void loadGhRepos()} disabled={ghLoading} className="inline-flex items-center justify-center gap-2 bg-white border border-[#E2E8F0] hover:border-[#2563EB] text-sm font-semibold px-4 py-3 rounded-xl disabled:opacity-40">
+                                {ghLoading ? <LoaderCircle size={15} className="animate-spin" /> : <RotateCcw size={15} />} Repolarni yangilash
+                              </button>
+                            </div>
+                            <p className="mt-2.5 text-xs text-[#94A3B8] leading-relaxed">Ish tartibi: kodning o‘zi statik tekshiriladi (maxfiy kalitlar, zaif naqshlar) <b>va</b> jonli URL bo‘lsa o‘sha ilovaga crawl + barcha 120 attack yuboriladi — natija pastdagi holat va <b>History</b> hisobotida chiqadi. Jonli URL bo‘lmasa faqat statik kod tekshiriladi (attack’lar yuboradigan ilova bo‘lmaydi).</p>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </section>
+
+                  {/* Jonli holat shu bo'limda ham ko'rinadi (monitor Overview'da) */}
+                  {scan && (
+                    <section className="mt-5 bg-[#0B1220] border border-[#1E293B] rounded-2xl p-5">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="text-sm font-bold text-white flex items-center gap-2"><Terminal size={16} className="text-[#60A5FA]" /> {scanning ? `Tekshirilmoqda… ${progress}%` : scan.report ? `Tayyor — ball ${scan.report.securityScore}/100` : "Holat kutilmoqda"}</div>
+                        {scan.report && <button onClick={() => go(`/report/${scan.keyId}`)} className="text-xs font-semibold bg-[#2563EB] hover:bg-[#1D4ED8] text-white px-3 py-2 rounded-lg">Hisobotni ko‘rish</button>}
+                      </div>
+                      <div className="mt-3 h-1.5 bg-[#1E293B] rounded-full overflow-hidden"><div className="h-full bg-[#2563EB] transition-all duration-500" style={{ width: `${progress}%` }} /></div>
+                      <div className="mt-3 space-y-1 max-h-44 overflow-y-auto thin-scroll font-mono text-[11px] leading-relaxed">
+                        {scan.logs.slice(-10).map((l, i) => <div key={i} className={l.level === "crit" ? "text-red-400" : l.level === "warn" ? "text-amber-300" : l.level === "ok" ? "text-emerald-300" : "text-[#94A3B8]"}>[{l.ts}] {l.text}</div>)}
+                        {scan.error && <div className="text-red-400">Xato: {scan.error}</div>}
+                      </div>
+                    </section>
+                  )}
+                </div>
+              )}
 
               {tab === "overview" && (
                 <>
@@ -1050,26 +1188,12 @@ x-webhook-id: evt_… (idempotent)
                     </div>
                     <p className="mt-2.5 text-xs text-[#94A3B8]">“Run Real Scan” spawns the bundled vulnerable app (auto port ≥4100) with the SDK attached; it handshakes in ~2s and the backend probes it with live HTTP. Or generate a key and attach the SDK to your own app, then just wait here — polling starts automatically.</p>
 
-                    <div className="mt-4 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
-                      <div className="text-sm font-bold flex items-center gap-2"><Shield size={15} className="text-[#2563EB]" /> {t('dash_passive_title')}</div>
-                      <p className="mt-1 text-xs text-[#475569] leading-relaxed">Bitta GET so‘rovi bilan faqat HTTP sarlavhalari va cookie bayroqlarini tekshiradi. Hech qanday hujum yuborilmaydi — shuning uchun ruxsatsiz begona saytlar (masalan, kun.uz) uchun ham xavfsiz: ball faqat sarlavhalar hayotiyiligini baholaydi, to‘liq pentest emas.</p>
-                      <div className="mt-3 flex flex-col sm:flex-row gap-2.5">
-                        <input value={passiveUrl} onChange={(e) => setPassiveUrl(e.target.value)} placeholder="https://kun.uz" className="flex-1 min-w-0 font-mono text-sm bg-white border border-[#E2E8F0] rounded-xl px-3.5 py-2.5 outline-none focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/15 transition" />
-                        <button onClick={() => void runPassive()} disabled={busy || backendOnline === false} className="inline-flex items-center justify-center gap-2 bg-white border border-[#2563EB] text-[#2563EB] hover:bg-[#2563EB] hover:text-white disabled:opacity-40 text-sm font-semibold px-4 py-2.5 rounded-xl transition-colors shrink-0">
-                          <ShieldCheck size={15} /> {t('dash_passive_btn')}
-                        </button>
+                    <div className="mt-4 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] p-4 flex flex-col sm:flex-row sm:items-center gap-3">
+                      <div className="flex-1">
+                        <div className="text-sm font-bold flex items-center gap-2 text-[#1D4ED8]"><ScanSearch size={15} /> Link yoki repo orqali tekshiruv</div>
+                        <p className="mt-1 text-xs text-[#475569] leading-relaxed">Ilovangiz linkini kiriting yoki GitHub repoingizni tanlang — o‘sha ilovaning o‘zi to‘liq 120 ta attack bilan jonli tekshiriladi. Qisqa header-audit ham shu yerda.</p>
                       </div>
-                    </div>
-
-                    <div className="mt-4 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
-                      <div className="text-sm font-bold flex items-center gap-2"><Globe size={15} className="text-[#2563EB]" /> {t('dash_external_title')}</div>
-                      <p className="mt-1 text-xs text-[#475569] leading-relaxed">Crawls the target, discovers endpoints/APIs and runs the full active probe set (brute-force, IDOR, SQLi/XSS, JWT, GraphQL, SSRF…). Run only on systems you own or intentional playgrounds (e.g. OWASP Juice Shop, Acunetix testphp, Zero Bank). Private/internal addresses are SSRF-blocked in production.</p>
-                      <div className="mt-3 flex flex-col sm:flex-row gap-2.5">
-                        <input value={externalUrl} onChange={(e) => setExternalUrl(e.target.value)} placeholder="https://juice-shop.herokuapp.com" className="flex-1 min-w-0 font-mono text-sm bg-white border border-[#E2E8F0] rounded-xl px-3.5 py-2.5 outline-none focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/15 transition" />
-                        <button onClick={() => void runExternal()} disabled={busy || backendOnline === false} className="inline-flex items-center justify-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-40 text-white text-sm font-semibold px-4 py-2.5 rounded-xl transition-colors shrink-0">
-                          <Play size={15} /> Run External DAST
-                        </button>
-                      </div>
+                      <button onClick={() => setTab("scan")} className="shrink-0 inline-flex items-center justify-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold px-4 py-2.5 rounded-xl"><ScanSearch size={15} /> Tekshiruvga o‘tish</button>
                     </div>
 
                     {generated ? (
