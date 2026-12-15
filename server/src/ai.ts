@@ -32,6 +32,7 @@ const CWE: Record<RawFinding["type"], string> = {
   fingerprint: "CWE-200",
   ssrf: "CWE-918",
   "static-code": "CWE-693",
+  attack: "CWE-693",
 };
 
 function localVuln(f: RawFinding): Vulnerability {
@@ -39,6 +40,7 @@ function localVuln(f: RawFinding): Vulnerability {
   const base: Vulnerability = {
     ref: f.ref, type: f.type, title: f.title, severity: f.severity, endpoint: ep, method: f.method,
     cwe: f.cwe ?? CWE[f.type],
+    attackId: f.attackId,
     confidence: f.confidence ?? (f.type === "static-code" ? "potential" : "confirmed"),
     attackVector: "", evidence: f.evidence, businessImpact: "",
     vulnerableCodeExample: "", patchedCode: "",
@@ -121,6 +123,13 @@ function localVuln(f: RawFinding): Vulnerability {
       base.businessImpact = "Exact framework/version advertising helps attackers select working exploits and fingerprint your stack in mass scans. Low alone, useful as recon for chained attacks.";
       base.vulnerableCodeExample = `// Express default\n// X-Powered-By: Express`;
       base.patchedCode = `app.disable('x-powered-by');\n// + strip/standardize the Server header at your reverse proxy (nginx/Cloudflare)`;
+      break;
+    case "attack":
+      // 120-catalog technique confirmed by a canary/differential probe.
+      base.attackVector = `Catalog technique #${f.attackId ?? "?"} was confirmed live: ${f.evidence.payload ?? `${f.method} ${ep}`} → HTTP ${f.evidence.statusCodes.join(", ") || "—"}. ${f.evidence.detail ?? ""} Evidence: ${f.evidence.responseSnippet ?? "(see detail)"}`;
+      base.businessImpact = "This technique was not guessed from patterns — the scanner's probe produced measurable proof (error signature, computed canary, stable differential, or persisted response) on this endpoint. Treat it as exploitable until the input-handling flaw behind it is fixed and a re-scan comes back clean.";
+      base.vulnerableCodeExample = `// ${f.title}\n// User input reaches an unsafe sink on ${f.method} ${ep}:\n//   const input = req.query.id ?? req.body; // never validated/parameterized\n//   sink(input); // ← query / template / shell / filesystem / redirect sink`;
+      base.patchedCode = `// Fix at the sink for ${ep}: validate + parameterize, never concatenate.\n// 1) Allow-list / type-check every input (zod/joi schemas at the route edge).\n// 2) SQL/NoSQL: bound parameters only. Templates/EL: never render user\n//    input as template source. Shell: execFile with an argv array, no shell.\n//    Files: resolve inside an allow-listed base dir and reject ../ escapes.\n//    Redirects: allow-list relative paths / trusted hosts only.\n// 3) Re-scan with a fresh key to verify the technique no longer confirms.`;
       break;
     case "static-code":
       // Source-level finding from the GitHub repo audit: endpoint is file:line,
@@ -287,6 +296,7 @@ function finalizeGemini(parsed: GeminiOut, findings: RawFinding[], model: string
         endpoint: f.endpoint,
         method: f.method,
         cwe: f.cwe || g.cwe || l.cwe,
+        attackId: f.attackId,
         confidence: l.confidence,
         attackVector: g.attackVector || l.attackVector,
         evidence: f.evidence,

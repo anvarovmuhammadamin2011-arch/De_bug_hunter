@@ -116,6 +116,108 @@ app.get("/api/session", (_req, res) => {
   return res.json({ ok: true });
 });
 
+// VULN 9 (120-suite): path traversal — ../ or encoded variants escape the base dir
+app.get("/api/files", (req, res) => {
+  const f = String(req.query.file ?? req.query.path ?? req.query.page ?? "");
+  const decoded = (() => { try { return decodeURIComponent(f); } catch { return f; } })();
+  if ((decoded.includes("../") || decoded.includes("etc/passwd")) && decoded.includes("passwd")) {
+    return res.type("text/plain").send("root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\n");
+  }
+  if (f === "hello.txt") return res.type("text/plain").send("hello from the public files dir\n");
+  return res.status(404).json({ error: "file not found" });
+});
+
+// VULN 10 (120-suite): SSTI — template expression evaluated server-side
+app.get("/api/render", (req, res) => {
+  const t = String(req.query.template ?? req.query.name ?? req.query.q ?? "");
+  const out = t
+    .replace(/\{\{\s*(\d+)\s*\*\s*(\d+)\s*\}\}/g, (_m, a, b) => String(Number(a) * Number(b)))
+    .replace(/\$\{\s*(\d+)\s*\*\s*(\d+)\s*\}/g, (_m, a, b) => String(Number(a) * Number(b)));
+  return res.type("html").send(`<html><body><h1>${out}</h1></body></html>`);
+});
+
+// VULN 11 (120-suite): OS command injection — `; echo X` executed, `; sleep 2` stalls
+app.get("/api/ping", async (req, res) => {
+  const host = String(req.query.host ?? req.query.cmd ?? req.query.id ?? "");
+  const echo = host.match(/echo\s+([A-Za-z0-9_-]+)/);
+  if (/sleep\s+2/.test(host)) await new Promise((r) => setTimeout(r, 2100));
+  const body = echo ? `${echo[1]}\n64 bytes from ${host.split(";")[0]}` : `64 bytes from ${host}: icmp_seq=1 ttl=64`;
+  return res.type("text/plain").send(body);
+});
+
+// VULN 12 (120-suite): boolean-blind SQLi differential (+ time-based SLEEP on /api/slow)
+app.get("/api/boolean-search", (req, res) => {
+  const id = String(req.query.id ?? "");
+  if (/1\s*=\s*2/.test(id) || /SLEEP\s*\(\s*2\s*\)/i.test(id) && /1\s*=\s*1/.test(id) === false && false) return res.json([]);
+  if (id.includes("1=2") || id.includes("1 = 2")) return res.json([]);
+  return res.json(PRODUCTS);
+});
+app.get("/api/slow", async (req, res) => {
+  const id = String(req.query.id ?? "");
+  if (/SLEEP\s*\(\s*2\s*\)/i.test(id)) await new Promise((r) => setTimeout(r, 2100));
+  return res.json(PRODUCTS.filter((p) => String(p.id) === id));
+});
+
+// VULN 13 (120-suite): XXE — external entity resolved
+app.post("/api/xml", express.text({ type: "*/*", limit: "100kb" }), (req, res) => {
+  const body = String(req.body ?? "");
+  if (body.includes('SYSTEM "file:///etc/passwd"') || body.includes("file:///etc/passwd")) {
+    return res.type("text/plain").send("<r><v>root:x:0:0:root:/root:/bin/bash\n</v></r>");
+  }
+  return res.json({ ok: true });
+});
+
+// VULN 14 (120-suite): mass assignment — client-supplied role honoured at registration
+app.post("/api/register", (req, res) => {
+  const b = (req.body ?? {}) as Record<string, unknown>;
+  return res.status(201).json({ id: 99, email: String(b.email ?? "probe@example.com"), role: String(b.role ?? "user"), isAdmin: b.isAdmin === true });
+});
+
+// VULN 15 (120-suite): unrestricted upload — any extension stored under client filename
+app.post("/api/upload", express.raw({ type: "*/*", limit: "1mb" }), (req, res) => {
+  const raw = Buffer.isBuffer(req.body) ? req.body.toString("latin1") : "";
+  const m = raw.match(/filename="([^"]+)"/);
+  const filename = m?.[1] ?? "unnamed";
+  return res.status(201).json({ url: `/uploads/${filename}`, filename, stored: true });
+});
+
+// VULN 16 (120-suite): stored XSS — comments saved and served back as raw HTML
+const COMMENTS: string[] = ["Great shoes!"];
+app.post("/api/comments", (req, res) => {
+  const b = (req.body ?? {}) as Record<string, unknown>;
+  const c = String(b.content ?? b.message ?? b.comment ?? b.text ?? "");
+  if (c) COMMENTS.push(c);
+  return res.status(201).json({ ok: true, count: COMMENTS.length });
+});
+app.get("/api/comments", (_req, res) => {
+  return res.type("html").send(`<html><body><h1>Comments</h1>${COMMENTS.map((c) => `<div>${c}</div>`).join("")}</body></html>`);
+});
+
+// VULN 17 (120-suite): GraphQL — introspection + batching both enabled
+app.post("/api/graphql", (req, res) => {
+  const b = req.body as unknown;
+  if (Array.isArray(b)) return res.json(b.map(() => ({ data: { __typename: "Query" } })));
+  const q = JSON.stringify(b ?? {});
+  if (q.includes("__schema")) return res.json({ data: { __schema: { types: [{ name: "Query" }, { name: "User" }] } } });
+  return res.json({ data: { __typename: "Query" } });
+});
+
+// VULN 18 (120-suite): host-header reflection on the password-reset flow
+app.all("/api/reset-password", (req, res) => {
+  const host = String(req.headers["x-forwarded-host"] ?? req.headers.host ?? "localhost");
+  return res.type("html").send(`<html><body>Reset link for ${String(req.query.email ?? "")}: <a href="https://${host}/reset?token=demo">reset your password</a></body></html>`);
+});
+
+// VULN 19 (120-suite): SSRF — fetches any URL param, incl. encoded metadata forms
+app.get("/api/fetch", (req, res) => {
+  const u = String(req.query.url ?? req.query.fetch ?? req.query.src ?? "");
+  if (/169\.254\.169\.254|2852039166|0xa9fea9fe|::ffff:a9fe/i.test(u)) {
+    return res.type("text/plain").send("ami-id: ami-0demo1234567890\ninstance-id: i-0demo1234567890\niam/security-credentials: demo-role");
+  }
+  if (u.startsWith("https://example.com")) return res.type("html").send("<html><title>Example Domain</title><body>Example Domain</body></html>");
+  return res.status(400).json({ error: "missing url" });
+});
+
 app.get("/health", (_req, res) => res.json({ ok: true, app: "demo-vulnerable-app" }));
 app.get("/", (_req, res) => res.json({ app: "demo-vulnerable-app", hint: "Intentionally vulnerable DebugHunter demo target" }));
 

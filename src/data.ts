@@ -59,6 +59,12 @@ export const CAPABILITY_TESTS = [
     detail: "Sensitive-path discovery, reflected-XSS payloads, weak-JWT secret cracking against a dictionary, cookie-flag and stack-trace audits over every probe response.",
     example: "GET /.env → 200 · JWT secret recovered → HIGH",
   },
+  {
+    id: "attack120",
+    label: "120-technique attack suite",
+    detail: "120-catalog canary/differential probes: SQLi/NoSQLi/LDAP/XPath, SSTI, command injection, CRLF, POST+stored XSS, CSRF, 2FA bypass, IDOR, traversal/LFI/RFI, file upload, SSRF bypasses, XXE, cache poisoning, mass assignment, GraphQL batching. Only confirmed techniques appear as findings (#1–#120); DoS/OOB/browser-only techniques are listed as manual, never auto-fired.",
+    example: "GET /api/files?file=../../../../etc/passwd → root: line → [#76] HIGH",
+  },
 ];
 
 export const DOC_TABS: { id: string; label: string; install: string; code: string }[] = [

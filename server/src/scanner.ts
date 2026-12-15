@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { assertPublicTarget, pinnedFetch } from "./ssrf.js";
+import { runAttackSuite } from "./attacks.js";
 import type { DiscoveredRoute, Evidence, RawFinding, ScanLog } from "./types.js";
 
 export interface ScanProgress {
@@ -11,6 +12,8 @@ export interface ScanResult {
   findings: RawFinding[];
   passedChecks: string[];
   checksRun: number;
+  /** 120-technique catalog coverage (active/passive auto-run, manual listed, confirmed count). */
+  attackCoverage: { catalog: number; active: number; passive: number; manual: number; confirmed: number };
 }
 
 const TIMEOUT_MS = 5000;
@@ -116,7 +119,8 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
   let checksRun = 0;
   const seen = new Set<string>();
   const addFinding = (f: RawFinding) => {
-    const k = `${f.type}:${f.method} ${f.endpoint}`;
+    // attackId in the key: several catalog techniques can hit the same endpoint.
+    const k = `${f.type}#${f.attackId ?? ""}:${f.method} ${f.endpoint}`;
     if (seen.has(k)) return;
     seen.add(k);
     findings.push(f);
@@ -730,5 +734,24 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
     passedChecks.push("CORS does not wildcard/reflect arbitrary origins with credentials");
   }
 
-  return { findings, passedChecks, checksRun };
+  // ---------- 120-technique attack suite (non-destructive, evidence-only) ----------
+  progress.setStep("injection_probe");
+  progress.log("info", "attack suite: running 120-technique catalog probes (canary/differential — only confirmed techniques become findings)");
+  const attackResult = await runAttackSuite({
+    base,
+    isHttps: checked.url.protocol === "https:",
+    routes,
+    corpus,
+    rootHeaders: rootRes.headers,
+    probe,
+    addFinding,
+    log: progress.log,
+    enabled: (g) => !only || only.has(g) || only.has("attack"),
+  });
+  checksRun += attackResult.checksRun;
+  passedChecks.push(...attackResult.passedChecks);
+  const confirmedViaSuite = findings.filter((f) => f.attackId !== undefined).length;
+  progress.log(confirmedViaSuite ? "warn" : "ok", `attack suite done: ${attackResult.checksRun} probes · ${confirmedViaSuite} catalog finding(s) confirmed · ${attackResult.coverage.manual} techniques manual-only (listed, never auto-fired)`);
+
+  return { findings, passedChecks, checksRun, attackCoverage: { ...attackResult.coverage, confirmed: confirmedViaSuite } };
 }

@@ -1380,6 +1380,7 @@ function Report({ keyId, go, toast, user, onLogout }: { keyId: string; go: (p: s
               <p className="mt-1 text-sm text-[#475569]">AI Security Report · {formatDate(report.createdAt)} · target <span className="font-mono">{report.targetUrl}</span></p>
               <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 font-mono text-xs text-[#94A3B8]">
                 <span>key: {scan.keyMasked}</span><span>{report.discoveredEndpoints.length} routes</span><span>{report.checksRun} check groups run</span><span>AI: {report.aiProvider}</span>
+                {report.attackCoverage && <span className="text-red-500 font-bold">120-attack suite: {report.attackCoverage.active + report.attackCoverage.passive} auto-probed · {report.attackCoverage.confirmed} technique(s) confirmed · {report.attackCoverage.manual} manual-only</span>}
               </div>
               <div className={`mt-2.5 text-sm font-bold ${verdictTone}`}>Overall score {report.securityScore} / 100 — {verdict}</div>
               {findings.length > 0 && (
@@ -1576,6 +1577,7 @@ function Report({ keyId, go, toast, user, onLogout }: { keyId: string; go: (p: s
                         <span className={`text-[10px] font-extrabold tracking-wide px-1.5 py-0.5 rounded border ${s.badge}`}>[{v.severity}]</span>
                         {v.confidence === "potential" && <span className="text-[9px] font-extrabold tracking-wide px-1.5 py-0.5 rounded border bg-amber-50 border-amber-200 text-amber-700" title="Static code pattern — not verified by a live HTTP exploit">STATIC</span>}
                         {v.confidence === "confirmed" && <span className="text-[9px] font-extrabold tracking-wide px-1.5 py-0.5 rounded border bg-emerald-50 border-emerald-200 text-emerald-700" title="Confirmed by a live HTTP probe">LIVE</span>}
+                        {v.attackId !== undefined && <span className="text-[9px] font-extrabold tracking-wide px-1.5 py-0.5 rounded border bg-red-50 border-red-200 text-red-600 font-mono" title="120-technique attack catalog — this technique was probed live and confirmed">#{v.attackId} ATTACK</span>}
                         <span className="font-mono text-[11px] text-[#94A3B8]">{v.method} {v.endpoint}</span>
                         {isFixed && <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded"><Check size={10} strokeWidth={3} /> FIXED</span>}
                       </div>
@@ -1595,6 +1597,7 @@ function Report({ keyId, go, toast, user, onLogout }: { keyId: string; go: (p: s
                       <span className={`text-[11px] font-extrabold tracking-wide px-2 py-1 rounded-md border ${severityStyles[selected.severity].badge}`}>[{selected.severity}]</span>
                       {selected.confidence === "potential" && <span className="text-[10px] font-extrabold tracking-wide px-2 py-1 rounded-md border bg-amber-50 border-amber-200 text-amber-700" title="Static code pattern — not verified by a live HTTP exploit">STATIC · not exploit-verified</span>}
                       {selected.confidence === "confirmed" && <span className="text-[10px] font-extrabold tracking-wide px-2 py-1 rounded-md border bg-emerald-50 border-emerald-200 text-emerald-700" title="Confirmed by a live HTTP probe">LIVE PROBE</span>}
+                      {selected.attackId !== undefined && <span className="text-[10px] font-extrabold tracking-wide px-2 py-1 rounded-md border bg-red-50 border-red-200 text-red-600 font-mono" title="120-technique attack catalog technique confirmed by a live canary/differential probe">#{selected.attackId} / 120 ATTACK</span>}
                       <span className="font-mono text-xs font-semibold text-[#2563EB] bg-[#EFF6FF] border border-[#BFDBFE] px-2 py-1 rounded-md">{selected.method} {selected.endpoint}</span>
                       <span className="font-mono text-xs text-[#94A3B8]">{selected.cwe}</span>
                     </div>

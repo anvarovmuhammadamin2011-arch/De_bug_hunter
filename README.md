@@ -62,6 +62,23 @@ Findings (with exact payloads/status codes/snippets) go to Gemini for
 score + attack-vector + vulnerable/patched code. On save, the key is burned
 to `EXPIRED` (`usedAt` set) — reuse returns 403 forever.
 
+## 120-technique attack suite
+
+`server/src/attack-catalog.ts` lists all 120 vectors (injection, XSS/client,
+auth/session, access/files, server/API/logic) with severity + CWE + mode;
+`server/src/attacks.ts` runs them after the core tests. Modes: **52 active**
+(live canary/differential probes — computed echo/template canaries, boolean
+and timing differentials, traversal/LFI/RFI content checks, upload-extension
+and XXE probes, SSRF-encoding/metadata checks, cache-poisoning persistence,
+mass-assignment, GraphQL batching, 2FA manipulation, NoSQL/LDAP/CRLF, …),
+**16 passive** (headers/cookies/JWT-surface/CORS-null checks over observed
+responses), **52 manual-only** (need credentials, a browser, an OOB callback,
+or are DoS/RCE-class — listed for coverage, never auto-fired). A finding
+(`[#id]`, `attackId` in the report) appears **only when a probe confirms the
+technique** with evidence; unconfirmed techniques land in `passedChecks`.
+Full catalog: `GET /api/attacks/catalog`. Reports carry `attackCoverage`
+{active, passive, manual, confirmed}.
+
 ## Layout
 
 - `server/src/` — Express API, SQLite (`db.ts`), probe engine (`scanner.ts`), Gemini analyst (`ai.ts`)

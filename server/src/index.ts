@@ -17,6 +17,7 @@ import { decryptSecret, encryptSecret, exchangeOAuthCode, getBearerUserId, hashP
 import { passiveHeaderAudit } from "./passive.js";
 import { scanGitHubRepo } from "./repo-scanner.js";
 import { runScanner } from "./scanner.js";
+import { ATTACK_CATALOG, catalogCoverage } from "./attack-catalog.js";
 import { envAllowsPrivateTargets } from "./ssrf.js";
 import type {
   DiscoveredRoute, HandshakeBody, KeyStatus, RawFinding, ScanLog, ScanReportData, ScanState, ScanStep,
@@ -173,6 +174,7 @@ async function runScanForKey(keyId: string, body: HandshakeBody): Promise<void> 
       remediationOrder: ai.remediationOrder,
       passedChecks: result.passedChecks,
       checksRun: result.checksRun,
+      attackCoverage: result.attackCoverage,
       aiProvider: ai.aiProvider,
       createdAt: new Date().toISOString(),
     };
@@ -215,6 +217,11 @@ app.get("/health", (_req, res) => {
     model: process.env.GEMINI_MODEL || "gemini-2.5-flash",
     time: new Date().toISOString(),
   });
+});
+
+/** 120-technique attack catalog (which vectors auto-probe, which are manual-only). */
+app.get("/api/attacks/catalog", (_req, res) => {
+  res.json({ ...catalogCoverage(), attacks: ATTACK_CATALOG });
 });
 
 /* ------------------------------- auth ------------------------------- */
@@ -423,11 +430,14 @@ app.post("/api/agent/local-results", async (req, res) => {
   if (typeof body?.baseUrl !== "string" || !Array.isArray(body.findings)) {
     return res.status(400).json({ error: "Expected { baseUrl, routes, findings[], passedChecks[], checksRun }" });
   }
-  const allowedTypes = new Set(["rate-limit", "broken-access", "sqli", "headers", "cors", "hsts", "discovery", "xss", "error-leak", "jwt", "cookie", "fingerprint", "ssrf"]);
+  const allowedTypes = new Set(["rate-limit", "broken-access", "sqli", "headers", "cors", "hsts", "discovery", "xss", "error-leak", "jwt", "cookie", "fingerprint", "ssrf", "attack"]);
   const allowedSev = new Set(["CRITICAL", "HIGH", "MEDIUM", "LOW"]);
   const findings = (body.findings as Record<string, unknown>[]).slice(0, 50).map((f, i) => ({
     ref: typeof f.ref === "string" ? f.ref.slice(0, 40) : `local-${i}`,
     type: allowedTypes.has(String(f.type)) ? (f.type as string) : "headers",
+    ...(typeof f.attackId === "number" && f.attackId >= 1 && f.attackId <= 120 ? { attackId: f.attackId } : {}),
+    ...(typeof f.cwe === "string" ? { cwe: f.cwe.slice(0, 30) } : {}),
+    ...((f.confidence === "confirmed" || f.confidence === "potential") ? { confidence: f.confidence } : {}),
     severity: allowedSev.has(String(f.severity).toUpperCase()) ? (String(f.severity).toUpperCase() as "CRITICAL" | "HIGH" | "MEDIUM" | "LOW") : ("MEDIUM" as const),
     title: typeof f.title === "string" ? f.title.slice(0, 300) : "Finding reported by SDK local mode",
     method: typeof f.method === "string" ? f.method.slice(0, 10).toUpperCase() : "GET",
@@ -489,6 +499,7 @@ async function finalizeAiReport(keyId: string, scan: ScanState, opts: {
   targetUrl: string; routes: DiscoveredRoute[]; findings: RawFinding[]; 
   passedChecks: string[]; checksRun: number; providerSuffix?: string;
   extraVulnerabilities?: ScanReportData["vulnerabilities"]; scoreCap?: number;
+  attackCoverage?: ScanReportData["attackCoverage"];
 }): Promise<void> {
   const log = logOf(scan);
   setStep(scan, "ai_synthesis");
@@ -503,6 +514,7 @@ async function finalizeAiReport(keyId: string, scan: ScanState, opts: {
     vulnerabilities, executiveSummary: ai.executiveSummary,
     attackChain: ai.attackChain, remediationOrder: ai.remediationOrder,
     passedChecks: opts.passedChecks, checksRun: opts.checksRun,
+    attackCoverage: opts.attackCoverage,
     aiProvider: opts.providerSuffix ? `${ai.aiProvider} · ${opts.providerSuffix}` : ai.aiProvider,
     createdAt: new Date().toISOString(),
   };
@@ -541,6 +553,7 @@ async function runExternalScan(keyId: string, targetUrl: string, opts: { routes?
     await finalizeAiReport(keyId, scan, {
       targetUrl, routes, findings: result.findings,
       passedChecks: result.passedChecks, checksRun: result.checksRun,
+      attackCoverage: result.attackCoverage,
       providerSuffix: opts.providerSuffix,
     });
   } catch (err) {
@@ -742,6 +755,7 @@ async function runGitHubRepoScan(keyId: string, fullName: string, token: string,
     let liveRoutes: DiscoveredRoute[] = [];
     let livePassedChecks: string[] = [];
     let liveChecks = 0;
+    let liveCoverage: ScanReportData["attackCoverage"];
     let liveTarget: string | null = null;
     const candidate = (liveUrl ?? result.homepage)?.trim() || null;
     if (candidate) {
@@ -759,6 +773,7 @@ async function runGitHubRepoScan(keyId: string, fullName: string, token: string,
         liveFindings = live.findings;
         livePassedChecks = live.passedChecks;
         liveChecks = live.checksRun;
+        liveCoverage = live.attackCoverage;
         log(liveFindings.length ? "warn" : "ok", `live DAST done: ${liveFindings.length} confirmed finding(s), ${liveChecks} probe checks run`);
       } catch (e) {
         log("warn", `live DAST skipped (${e instanceof Error ? e.message : String(e)}) — static code results still apply`);
@@ -776,6 +791,7 @@ async function runGitHubRepoScan(keyId: string, fullName: string, token: string,
       findings: [...result.findings, ...liveFindings],
       passedChecks: [...new Set([...result.passedChecks, ...livePassedChecks])],
       checksRun: result.checksRun + liveChecks,
+      attackCoverage: liveCoverage,
       providerSuffix: liveTarget ? "GitHub repo static audit + live DAST" : "GitHub repo static audit (code only — exploits not verified)",
     });
   } catch (err) {

@@ -45,7 +45,9 @@ export type Confidence = "confirmed" | "potential" | "demo";
 
 export interface RawFinding {
   ref: string;
-  type: "rate-limit" | "broken-access" | "sqli" | "headers" | "cors" | "hsts" | "discovery" | "xss" | "error-leak" | "jwt" | "cookie" | "fingerprint" | "ssrf" | "static-code";
+  type: "rate-limit" | "broken-access" | "sqli" | "headers" | "cors" | "hsts" | "discovery" | "xss" | "error-leak" | "jwt" | "cookie" | "fingerprint" | "ssrf" | "static-code" | "attack";
+  /** 120-catalog technique id (1-120) when this finding came from the attack suite. */
+  attackId?: number;
   /** Optional concrete fix hint (used by the local analyst for static-code findings). */
   patchHint?: string;
   /** Per-rule CWE id; falls back to the type default when omitted. */
@@ -63,6 +65,8 @@ export interface RawFinding {
 export interface Vulnerability {
   ref: string;
   type: string;
+  /** 120-catalog technique id (1-120) when known. */
+  attackId?: number;
   title: string;
   severity: Severity;
   endpoint: string;
@@ -88,6 +92,8 @@ export interface ScanReportData {
   remediationOrder?: string[];
   passedChecks: string[];
   checksRun: number;
+  /** 120-technique catalog coverage for this scan (how many were auto-testable). */
+  attackCoverage?: { catalog: number; active: number; passive: number; manual: number; confirmed: number };
   aiProvider: string;
   createdAt: string;
 }

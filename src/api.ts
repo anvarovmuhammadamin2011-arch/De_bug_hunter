@@ -68,6 +68,8 @@ export interface Vulnerability {
   endpoint: string;
   method: string;
   cwe: string;
+  /** 120-technique catalog id (1–120) when the finding came from the attack suite. */
+  attackId?: number;
   /** confirmed = live HTTP probe evidence · potential = static code pattern · demo = intentional demo/fixture (not scored) */
   confidence?: "confirmed" | "potential" | "demo";
   attackVector: string;
@@ -89,6 +91,7 @@ export interface ScanReport {
   remediationOrder?: string[];
   passedChecks: string[];
   checksRun: number;
+  attackCoverage?: { catalog: number; active: number; passive: number; manual: number; confirmed: number };
   aiProvider: string;
   createdAt: string;
 }
