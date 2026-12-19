@@ -610,20 +610,12 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
   const [busy, setBusy] = useState(false);
   const [passiveUrl, setPassiveUrl] = useState("");
   const [externalUrl, setExternalUrl] = useState("");
-  // "Tekshiruv" bo'limi: link orqali yoki repo orqali to'liq (120 attack) tekshiruv
   const [scanMode, setScanMode] = useState<"link" | "repo">("link");
   const [attackInfo, setAttackInfo] = useState<{ total: number; active: number; passive: number; manual: number } | null>(null);
   const [selectedRepo, setSelectedRepo] = useState("");
   const [ciPlainToken, setCiPlainToken] = useState<string | null>(null);
   const [ciBusy, setCiBusy] = useState(false);
-  // "Mening loyihalarim" — GitHub repos (only when signed in with GitHub)
-  const [ghRepos, setGhRepos] = useState<GithubRepo[] | null>(null);
-  const [ghError, setGhError] = useState<string | null>(null);
-  const [ghLoading, setGhLoading] = useState(false);
-  const [ghFilter, setGhFilter] = useState("");
-  const [ghBusyRepo, setGhBusyRepo] = useState<string | null>(null);
-  const [ghLiveUrls, setGhLiveUrls] = useState<Record<string, string>>({});
-  const ghConnected = Boolean((user as { githubConnected?: boolean } | null)?.githubConnected);
+  const ghConnected = false;
   const termRef = useRef<HTMLDivElement>(null);
 
   // Auth guard: dashboard is private — only your own keys/reports are visible.
@@ -894,15 +886,18 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
             <BookOpen size={17} /> {t('nav_docs')}
           </button>
         </nav>
-        <div className="mt-auto p-4 hidden lg:block">
-          <div className="rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] p-4">
-            <div className="flex items-center gap-2 text-sm font-bold text-[#0F172A]"><span className={`w-2 h-2 rounded-full ${backendOnline ? "bg-emerald-500 pulse-dot" : "bg-red-500"}`} /> Backend {api.base}</div>
-            <div className="mt-1 text-xs text-[#475569] leading-relaxed">
-              {backendOnline === null ? "Checking…" : backendOnline ? `Online · AI: ${aiInfo}` : "Offline — run `npm run server` in a terminal."}
+        <div className="mt-4 p-4 sm:p-6 rounded-xl border border-[#E2E8F0] bg-white">
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <span className={backendOnline ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"} className="rounded-xl px-2.5 py-1.5 text-[10px] font-bold">{backendOnline ? 'Online' : 'Offline'}</span>
+              {backendOnline && <span className="text-[10px] font-medium text-[#0F172A]">· AI: {aiInfo}</span>}
             </div>
-            <div className="mt-2 font-mono text-[11px] text-[#475569]">{keys.length} key(s) in SQLite · {readyCount} READY</div>
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] font-bold text-[#2563EB]">{readyCount} READY</span>
+              {generated && <StatusPill tone="green"><span className="w-1.5 h-1.5 rounded-full bg-emerald-500 pulse-dot" /> Connected</StatusPill>}
+            </div>
           </div>
-          <button onClick={() => go("/")} className="mt-3 text-xs font-semibold text-[#94A3B8] hover:text-[#475569]">{t('auth_back')}</button>
+          <button onClick={() => go("/")} className="text-[10px] font-medium text-[#64748B] hover:text-[#0F172A]">{t('auth_back')}</button>
         </div>
       </aside>
 
