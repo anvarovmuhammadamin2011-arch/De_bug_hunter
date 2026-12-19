@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Check, Copy, Radar, ShieldCheck } from "lucide-react";
+import { t } from "./i18n";
 
 export async function copyText(text: string): Promise<boolean> {
   try {
@@ -36,7 +37,7 @@ export function CopyBtn({ text, label = "Copy", dark = false, toast }: { text: s
   const doCopy = async () => {
     await copyText(text);
     setDone(true);
-    toast?.("Copied to clipboard");
+    toast?.(t('copy_copied'));
     setTimeout(() => setDone(false), 1800);
   };
   return (

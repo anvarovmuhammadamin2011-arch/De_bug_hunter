@@ -114,6 +114,15 @@ function Landing({ go, goAnchor, toast, onSampleReport, user, onLogout }: { go: 
   }, []);
   const test = CAPABILITY_TESTS[ti];
 
+  const SDK_CODE = `import express from "express";
+import { debugHunterMiddleware } from "@debughunter/agent";
+
+const app = express();
+app.use(debugHunterMiddleware({
+  apiKey: "dh_once_…",
+  serverUrl: "http://127.0.0.1:4000",
+}));`;
+
   return (
     <div className="bg-white text-[#0F172A]">
       <TopNav go={go} goAnchor={goAnchor} toast={toast} user={user} onLogout={onLogout} />
@@ -133,10 +142,10 @@ function Landing({ go, goAnchor, toast, onSampleReport, user, onLogout }: { go: 
           </p>
           <div className="mt-8 flex flex-col sm:flex-row items-center justify-center gap-3">
             <button onClick={() => go("/dashboard")} className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold px-7 py-3.5 rounded-xl text-[15px] transition-colors">
-              <Zap size={17} /> {t('hero_cta1')}
+              <Zap size={17} /> {t('hero_cta_scan')}
             </button>
-            <button onClick={onSampleReport} className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-white border border-[#E2E8F0] hover:border-slate-300 text-[#0F172A] font-semibold px-7 py-3.5 rounded-xl text-[15px] transition-colors">
-              <FileText size={17} className="text-[#2563EB]" /> {t('hero_cta2')}
+            <button onClick={() => goAnchor("how")} className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-white border border-[#E2E8F0] hover:border-slate-300 text-[#0F172A] font-semibold px-7 py-3.5 rounded-xl text-[15px] transition-colors">
+              <Play size={17} className="text-[#2563EB]" /> {t('hero_cta_how')}
             </button>
           </div>
           <p className="mt-4 font-mono text-xs text-[#94A3B8]">{t('hero_note')}</p>
@@ -145,14 +154,15 @@ function Landing({ go, goAnchor, toast, onSampleReport, user, onLogout }: { go: 
             <div className="flex items-center justify-between px-4 sm:px-5 py-3 border-b border-[#E2E8F0] bg-[#F8FAFC]">
               <div className="flex items-center gap-2">
                 <span className="w-3 h-3 rounded-full bg-[#FECACA]" /><span className="w-3 h-3 rounded-full bg-[#FDE68A]" /><span className="w-3 h-3 rounded-full bg-[#A7F3D0]" />
-                <span className="ml-2 font-mono text-xs text-[#475569] hidden sm:block">your-backend · real SDK handshake</span>
+                <span className="ml-2 font-mono text-xs text-[#475569]">real SDK handshake</span>
               </div>
-              <span className="font-mono text-[11px] font-semibold px-2.5 py-1 rounded-md bg-white text-[#475569] border border-[#E2E8F0]">Node.js / Express</span>
             </div>
             <div className="grid md:grid-cols-2">
               <div className="min-w-0 p-4 sm:p-5 border-b md:border-b-0 md:border-r border-[#E2E8F0]">
-                <CodeBlock title="server.ts — attach the real SDK" tone="light" code={`import express from "express";\nimport { debugHunterMiddleware } from "@debughunter/agent";\n\nconst app = express();\napp.use(debugHunterMiddleware({\n  apiKey: "dh_once_…",\n  serverUrl: "http://127.0.0.1:4000",\n}));`} />
-                <p className="mt-3 font-mono text-[11px] text-[#94A3B8]">routes auto-mapped from app._router · handshake 2s after boot</p>
+                <button onClick={() => copyText(SDK_CODE)} className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold px-4 py-2.5 rounded-lg text-sm transition-colors"><Copy size={16} /> Nusxalash</button>
+                <CodeBlock title="server.ts — attach the real SDK" tone="light" code={SDK_CODE} right={
+                  <CopyBtn text={SDK_CODE} label="Nusxalash" toast={toast} />
+                } />
               </div>
               <div className="min-w-0 p-4 sm:p-5 flex flex-col">
                 <div className="flex items-center gap-2 text-[11px] font-bold tracking-widest text-[#475569]">
@@ -229,8 +239,8 @@ function Landing({ go, goAnchor, toast, onSampleReport, user, onLogout }: { go: 
           <div className="mt-12 grid md:grid-cols-3 gap-5 relative">
             {[
               { icon: KeyRound, step: "Step 1", title: t('step1_title'), body: t('step1_body'), mono: "dh_once_9f8a1c2b7e…" },
-              { icon: Code, step: "Step 2", title: t('step2_title'), body: t('step2_body'), mono: "POST /api/agent/handshake ✓" },
-              { icon: Sparkles, step: "Step 3", title: t('step3_title'), body: t('step3_body'), mono: "key status → EXPIRED 🔥" },
+              { icon: Code, step: "Step 2", title: t('step2_title'), body: t('step2_body'), mono: "debugHunterMiddleware(app) ✓" },
+              { icon: Sparkles, step: "Step 3", title: t('step3_title'), body: t('step3_body'), mono: "report ready · key burned 🔥" },
             ].map((s, i) => (
               <div key={s.title} className="relative bg-white border border-[#E2E8F0] rounded-2xl p-6 hover:border-[#BFDBFE] transition-colors">
                 <div className="flex items-center justify-between">
@@ -253,9 +263,9 @@ function Landing({ go, goAnchor, toast, onSampleReport, user, onLogout }: { go: 
           <SectionHeading eyebrow={t('sec_eyebrow')} title={t('sec_title')} sub="The agent attacks like a pentester, but it is fenced in like a test harness. Your production data never leaves your machine." />
           <div className="mt-12 grid md:grid-cols-3 gap-5">
             {[
-              { icon: EyeOff, title: "Runtime-only — zero source upload", body: "The SDK observes live route behavior in-process and sends only the route table + your baseUrl. No codebase, no .env, no database dumps are ever sent to our servers.", list: ["In-process middleware only", "Payloads are synthetic & canned", "No PII leaves your host"] },
-              { icon: FlaskConical, title: "Isolated sandbox by design", body: "Exploit probes are HTTP requests with invalid credentials and error-triggering payloads — verified read-only effects. Run it against staging or the bundled demo app on port 4001+.", list: ["Writes never carry valid credentials", "Probe budget capped per scan", "Full probe log in every report"] },
-              { icon: Flame, title: "Keys that self-destruct", body: "The one-time key is validated server-side, locked to SCANNING during the run, and burned to EXPIRED the instant the report seals. Reuse attempts get a permanent 403.", list: ["Single-use, server-side burn", "Concurrent reuse rejected (403)", "Nothing to rotate afterwards"] },
+              { icon: EyeOff, title: { t: "sec_card1_title" }, body: { t: "sec_card1_body" }, list: ["In-process middleware only", "Payloads are synthetic & canned", "No PII leaves your host"] },
+              { icon: FlaskCononical, title: { t: "sec_card2_title" }, body: { t: "sec_card2_body" }, list: ["Writes never carry valid credentials", "Probe budget capped per scan", "Full probe log in every report"] },
+              { icon: Flame, title: { t: "sec_card3_title" }, body: { t: "sec_card3_body" }, list: ["Single-use, server-side burn", "Concurrent reuse rejected (403)", "Nothing to rotate afterwards"] },
             ].map((c) => (
               <div key={c.title} className="border border-[#E2E8F0] rounded-2xl p-6 bg-white hover:border-[#BFDBFE] transition-colors">
                 <span className="grid place-items-center w-11 h-11 rounded-xl bg-[#EFF6FF] text-[#2563EB] border border-[#BFDBFE]"><c.icon size={20} /></span>
@@ -331,13 +341,12 @@ function Landing({ go, goAnchor, toast, onSampleReport, user, onLogout }: { go: 
           <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 grid sm:grid-cols-4 gap-8 text-sm">
             <div>
               <Logo light onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })} />
-              <p className="mt-3 text-slate-400 leading-relaxed">AI-powered IAST &amp; automated pentesting for developers who ship.</p>
-              <p className="mt-3 inline-flex items-center gap-1.5 text-emerald-400 font-semibold text-xs"><span className="w-2 h-2 rounded-full bg-emerald-400 pulse-dot" /> Backend :4000 · Demo target auto-spawns</p>
+              <p className="mt-3 text-slate-400 leading-relaxed">{t('footer_desc')}</p>
             </div>
             {[
-              { h: "Product", links: [[t('nav_how'), "how"], [t('nav_security'), "security"], ["Pricing", "pricing"]] },
-              { h: "Developers", links: [["{t('nav_docs')}", "docs-page"], ["Latest Report", "report"], ["Live Demo", "demo-page"]] },
-              { h: "Company", links: [["About", "security"], ["Responsible Disclosure", "docs-page"], ["Privacy", "docs-page"]] },
+              { h: t('footer_product'), links: [[t('nav_how'), "how"], [t('nav_security'), "security"], [t('nav_pricing'), "pricing"]] },
+              { h: t('footer_devs'), links: [['Hujjatlar', 'docs-page'], [t('footer_latest_report'), 'report'], [t('nav_live'), 'demo-page']] },
+              { h: t('footer_company'), links: [[t('footer_about'), "security"], [t('footer_responsible_disclosure'), "docs-page"], [t('footer_privacy'), "docs-page"]] },
             ].map((col) => (
               <div key={col.h}>
                 <div className="font-bold text-white mb-3">{col.h}</div>
@@ -353,7 +362,7 @@ function Landing({ go, goAnchor, toast, onSampleReport, user, onLogout }: { go: 
               </div>
             ))}
           </div>
-          <div className="border-t border-white/10 py-5 text-center text-xs text-slate-500 font-mono">© 2026 DebugHunter AI · Real scans against your app via the SDK — SQLite at data/debughunter.db</div>
+          <div className="border-t border-white/10 py-5 text-center text-xs text-slate-500 font-mono">{t('footer_copyright')} · {t('footer_rights')}</div>
         </div>
       </section>
     </div>
