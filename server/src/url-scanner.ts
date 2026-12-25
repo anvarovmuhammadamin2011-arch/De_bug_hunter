@@ -124,7 +124,7 @@ export async function runUrlScan(job: UrlScanJob, opts: UrlScanOptions): Promise
   // answers with anything other than 404 (405 means "exists, but not with this method").
   const routes = await discoverRoutes(origin, pinIp, crawled.filter((r) => r.method === "GET" || r.method === "POST"));
   if (routes.length === 0) routes.push({ method: "GET", path: checked.url.pathname || "/", middlewares: [] });
-  routes.splice(20);
+  routes.splice(40);
 
   const bank = buildBank(port);
   job.progress.probesInBank = bank.length;

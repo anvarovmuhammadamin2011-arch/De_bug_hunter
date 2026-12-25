@@ -166,7 +166,7 @@ export function buildBank(port: number): Probe[] {
 
   // 4) Path traversal: separators x depth x target, plus absolute forms.
   // Depth order is by how common each depth is in real layouts, so the first few probes hit the likeliest depths.
-  for (const depth of [4, 6, 3, 5, 2, 8, 1, 10, 7, 9]) for (const target of TRAV_TARGETS) for (const sep of TRAV_SEPS) {
+  for (const depth of [10, 8, 9, 7, 6, 5, 4, 3, 2, 1]) for (const target of TRAV_TARGETS) for (const sep of TRAV_SEPS) {
     push({ category: "path-traversal", place: "param", value: sep.repeat(depth) + target });
   }
   for (const v of TRAV_ABSOLUTE) push({ category: "path-traversal", place: "param", value: v });
