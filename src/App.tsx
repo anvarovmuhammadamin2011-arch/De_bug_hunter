@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowRight, BookOpen, Bug, Check, ChevronDown, CircleCheck, Code, CreditCard, Download, EyeOff,
+  ArrowRight, BookOpen, Bug, Check, ChevronDown, CircleCheck, Code, Copy, CreditCard, Download, EyeOff,
   FileText, Flame, FlaskConical, Gauge, History, KeyRound, LayoutDashboard, ListChecks, Lock,
   LoaderCircle, Menu, Play, Radar, RotateCcw, Shield, ShieldAlert, ShieldCheck, Sparkles,
   Terminal, Trash2, TriangleAlert, X, Zap, LogOut, Globe, GitPullRequest, Star, ExternalLink, ScanSearch,
@@ -8,7 +8,7 @@ import {
 import { CAPABILITY_TESTS, DOC_TABS, severityStyles } from "./data";
 import { CodeBlock, CopyBtn, DiffBlock, Logo, ScoreGauge, SectionHeading, StatusPill, Toast, copyText } from "./components";
 import { api, formatDate, getToken, setToken, type GeneratedKey, type GithubRepo, type KeyListItem, type ScanStatus, type Severity } from "./api";
-import { getLang, setLang, t, type Lang } from "./i18n";
+import { getLang, setLang, t, type DictKey, type Lang } from "./i18n";
 import { UrlScanner } from "./UrlScanner";
 
 /* ------------------------------ routing ------------------------------ */
@@ -265,13 +265,13 @@ app.use(debugHunterMiddleware({
           <div className="mt-12 grid md:grid-cols-3 gap-5">
             {[
               { icon: EyeOff, title: { t: "sec_card1_title" }, body: { t: "sec_card1_body" }, list: ["In-process middleware only", "Payloads are synthetic & canned", "No PII leaves your host"] },
-              { icon: FlaskCononical, title: { t: "sec_card2_title" }, body: { t: "sec_card2_body" }, list: ["Writes never carry valid credentials", "Probe budget capped per scan", "Full probe log in every report"] },
+              { icon: FlaskConical, title: { t: "sec_card2_title" }, body: { t: "sec_card2_body" }, list: ["Writes never carry valid credentials", "Probe budget capped per scan", "Full probe log in every report"] },
               { icon: Flame, title: { t: "sec_card3_title" }, body: { t: "sec_card3_body" }, list: ["Single-use, server-side burn", "Concurrent reuse rejected (403)", "Nothing to rotate afterwards"] },
             ].map((c) => (
-              <div key={c.title} className="border border-[#E2E8F0] rounded-2xl p-6 bg-white hover:border-[#BFDBFE] transition-colors">
+              <div key={c.title.t} className="border border-[#E2E8F0] rounded-2xl p-6 bg-white hover:border-[#BFDBFE] transition-colors">
                 <span className="grid place-items-center w-11 h-11 rounded-xl bg-[#EFF6FF] text-[#2563EB] border border-[#BFDBFE]"><c.icon size={20} /></span>
-                <h3 className="mt-4 text-lg font-bold">{c.title}</h3>
-                <p className="mt-2 text-sm leading-relaxed text-[#475569]">{c.body}</p>
+                <h3 className="mt-4 text-lg font-bold">{t(c.title.t as DictKey)}</h3>
+                <p className="mt-2 text-sm leading-relaxed text-[#475569]">{t(c.body.t as DictKey)}</p>
                 <ul className="mt-4 space-y-2">
                   {c.list.map((li) => (
                     <li key={li} className="flex items-start gap-2 text-sm text-[#0F172A] font-medium"><CircleCheck size={16} className="text-emerald-500 shrink-0 mt-0.5" />{li}</li>
@@ -616,7 +616,6 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
   const [selectedRepo, setSelectedRepo] = useState("");
   const [ciPlainToken, setCiPlainToken] = useState<string | null>(null);
   const [ciBusy, setCiBusy] = useState(false);
-  const ghConnected = false;
   const termRef = useRef<HTMLDivElement>(null);
 
   // Auth guard: dashboard is private — only your own keys/reports are visible.
@@ -637,6 +636,15 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
   }, [user?.id]);
 
   useEffect(() => { void loadKeys(); }, [loadKeys]);
+
+  // GitHub repo panel state. These were referenced but never declared, which crashed the dashboard at render.
+  const ghConnected = Boolean((user as { githubConnected?: boolean } | null)?.githubConnected);
+  const [ghRepos, setGhRepos] = useState<GithubRepo[] | null>(null);
+  const [ghError, setGhError] = useState<string | null>(null);
+  const [ghLoading, setGhLoading] = useState(false);
+  const [ghLiveUrls, setGhLiveUrls] = useState<Record<string, string>>({});
+  const [ghBusyRepo, setGhBusyRepo] = useState<string | null>(null);
+  const [ghFilter, setGhFilter] = useState("");
 
   const loadGhRepos = useCallback(async () => {
     setGhLoading(true);
@@ -890,7 +898,7 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
         <div className="mt-4 p-4 sm:p-6 rounded-xl border border-[#E2E8F0] bg-white">
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
             <div className="flex items-center gap-3">
-              <span className={backendOnline ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"} className="rounded-xl px-2.5 py-1.5 text-[10px] font-bold">{backendOnline ? 'Online' : 'Offline'}</span>
+              <span className={`${backendOnline ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"} rounded-xl px-2.5 py-1.5 text-[10px] font-bold`}>{backendOnline ? 'Online' : 'Offline'}</span>
               {backendOnline && <span className="text-[10px] font-medium text-[#0F172A]">· AI: {aiInfo}</span>}
             </div>
             <div className="flex items-center gap-2">
@@ -1003,7 +1011,8 @@ x-webhook-id: evt_… (idempotent)
 
                   {/* Rejim: link orqali / repo orqali */}
                   <UrlScanner />
-                  <section className="mt-5 bg-white border border-[#E2E8F0] rounded-2xl p-5 sm:p-6">
+                  <h2 className="mt-8 text-xs font-bold uppercase tracking-wide text-[#94A3B8]">Tezkor tekshiruv: link yoki repo</h2>
+                  <section className="mt-3 bg-white border border-[#E2E8F0] rounded-2xl p-5 sm:p-6">
                     <div className="grid grid-cols-2 gap-1.5 p-1.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl max-w-md">
                       <button onClick={() => setScanMode("link")} className={`text-sm font-semibold px-3 py-2 rounded-lg flex items-center justify-center gap-2 ${scanMode === "link" ? "bg-white text-[#2563EB] border border-[#BFDBFE] shadow-sm" : "text-[#475569]"}`}><Globe size={15} /> Link orqali</button>
                       <button onClick={() => setScanMode("repo")} className={`text-sm font-semibold px-3 py-2 rounded-lg flex items-center justify-center gap-2 ${scanMode === "repo" ? "bg-white text-[#2563EB] border border-[#BFDBFE] shadow-sm" : "text-[#475569]"}`}><GitPullRequest size={15} /> Repo orqali</button>
