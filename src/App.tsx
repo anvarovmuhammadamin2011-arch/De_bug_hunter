@@ -775,7 +775,7 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
       toast("Passive audit started — one GET request, headers only");
       await loadKeys();
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Passive audit failed to start");
+      toast(scanStartError(e, "Passive audit failed to start"));
     } finally { setBusy(false); }
   };
 
@@ -796,7 +796,7 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
       toast("To'liq tekshiruv boshlandi — crawl + barcha 120 attack shu ilovaga ishlatilmoqda");
       await loadKeys();
     } catch (e) {
-      toast(e instanceof Error ? e.message : "External scan failed to start");
+      toast(scanStartError(e, "External scan failed to start"));
     } finally { setBusy(false); }
   };
 
@@ -1934,6 +1934,15 @@ function Docs({ go, toast, user, onLogout }: { go: (p: string) => void; toast: (
 }
 
 /* ------------------------------ app ------------------------------ */
+// Turns the server's ownership refusal into a clear next step instead of a raw API message.
+function scanStartError(e: unknown, fallback: string): string {
+  const msg = e instanceof Error ? e.message : "";
+  if (/not verified for your account|no longer own/i.test(msg)) {
+    return "Bu sayt hali sizga tasdiqlanmagan. «Tekshiruv» bo'limida domenni «Domenlarim»ga qo'shing va tokenni saytga joylab tasdiqlang.";
+  }
+  return msg || fallback;
+}
+
 export default function App() {
   const [route, setRoute] = useState<Route>(() => parseRoute());
   const [toastMsg, setToastMsg] = useState<string | null>(null);
