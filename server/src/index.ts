@@ -600,11 +600,27 @@ export function normalizeTargetUrl(raw: string): URL | null {
  * without permission. The caller confirms ownership via the ToS-checked
  * account; SSRF guard blocks private targets in production mode.
  */
+/**
+ * Ownership gate shared by every legacy scan path. A target host must be a domain the
+ * user verified (token on the site), or be listed by the operator. Runs before any
+ * outbound request, so an unowned site receives no traffic at all.
+ */
+async function ownsTargetHost(userId: string | undefined, hostname: string): Promise<boolean> {
+  const host = hostname.toLowerCase();
+  if (matchScope(host) !== null) return true;
+  return Boolean(userId && (await hasVerifiedDomain(userId, host)));
+}
+
+function notOwnedError(hostname: string) {
+  return `${hostname} is not verified for your account. Add it and publish the verification token under Tekshiruv → Domenlarim first.`;
+}
+
 app.post("/api/scans/external", requireAuth, rateLimit(10), async (req: AuthenticatedRequest, res) => {
   const targetUrl = typeof req.body?.targetUrl === "string" ? req.body.targetUrl : "";
   const parsed = normalizeTargetUrl(targetUrl);
   if (!parsed) return res.status(400).json({ error: "Invalid targetUrl — enter a valid host or URL (e.g. example.com or https://app.example.com)" });
   if (!["http:", "https:"].includes(parsed.protocol)) return res.status(400).json({ error: "Only http/https URLs are supported" });
+  if (!(await ownsTargetHost(req.userId, parsed.hostname))) return res.status(403).json({ error: notOwnedError(parsed.hostname) });
   try {
     await assertPublicTarget(parsed.toString(), envAllowsPrivateTargets());
   } catch (e) {
@@ -631,6 +647,7 @@ app.post("/api/scans/:keyId/verify", requireAuth, rateLimit(10), async (req: Aut
   if (original.userId && original.userId !== req.userId) return res.status(403).json({ error: "Forbidden: this scan belongs to another user" });
   const report = await getReportByKeyId(originalId);
   if (!report) return res.status(400).json({ error: "Original scan has no completed report to verify against" });
+  if (!(await ownsTargetHost(req.userId, new URL(report.targetUrl).hostname))) return res.status(403).json({ error: "You no longer own the verified domain for this target." });
   if (await getKeyByVerifyOf(originalId)) return res.status(409).json({ error: "The free verify re-scan for this audit was already used" });
   const onlyTypes = [...new Set(report.vulnerabilities.map((v) => (v as { type?: string }).type).filter(Boolean) as string[])];
   const { auditKey: row, secret } = await generateAuditKey(`${original.projectName} (verify fix)`, req.userId ?? null, originalId);
@@ -1139,6 +1156,7 @@ app.post("/api/scans/passive", requireAuth, async (req: AuthenticatedRequest, re
   const parsed = normalizeTargetUrl(targetUrl);
   if (!parsed) return res.status(400).json({ error: "Invalid targetUrl — enter a valid host or URL (e.g. example.com or https://app.example.com)" });
   if (!["http:", "https:"].includes(parsed.protocol)) return res.status(400).json({ error: "Only http/https URLs are supported" });
+  if (!(await ownsTargetHost(req.userId, parsed.hostname))) return res.status(403).json({ error: notOwnedError(parsed.hostname) });
   const projectName = typeof req.body?.projectName === "string" && req.body.projectName.trim()
     ? req.body.projectName : `${parsed.hostname} (passive audit)`;
   const { auditKey: row, secret } = await generateAuditKey(projectName, req.userId ?? null);
