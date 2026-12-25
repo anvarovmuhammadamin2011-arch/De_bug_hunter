@@ -1,7 +1,9 @@
 import { crawlTarget } from "./crawler.js";
 import { assertPublicTarget, envAllowsPrivateTargets, pinnedFetch, type PinnedResponse } from "./ssrf.js";
 import { buildBank, CATEGORY_INFO, type Category, type Probe } from "./payload-bank.js";
-import type { DiscoveredRoute, Severity } from "./types.js";
+import type { DiscoveredRoute, RawFinding, Severity } from "./types.js";
+import { runAttackSuite } from "./attacks.js";
+import { runAdminStage, runLoginStage } from "./access-stages.js";
 
 /**
  * URL scanner: crawl a site, then send the payload bank to every discovered
@@ -14,7 +16,7 @@ import type { DiscoveredRoute, Severity } from "./types.js";
  */
 
 export interface UrlFinding {
-  category: Category;
+  category: Category | "catalog";
   title: string;
   severity: Severity;
   cwe: string;
@@ -30,7 +32,7 @@ export interface UrlScanJob {
   id: string;
   ownerId: string | null;
   url: string;
-  status: "RUNNING" | "DONE" | "FAILED";
+  status: "QUEUED" | "RUNNING" | "DONE" | "FAILED";
   startedAt: string;
   finishedAt?: string;
   progress: { sent: number; budget: number; probesInBank: number; routes: number };
@@ -98,17 +100,20 @@ async function discoverRoutes(origin: string, pinIp: string, crawled: Discovered
     else if (status !== 404) out.set(`GET ${path}`, { method: "GET", path, middlewares: [] });
     else if (text !== canary) out.set(`GET ${path}`, { method: "GET", path, middlewares: [] });
   }
-  // Many frameworks answer a POST-only route with 404 to GET, so check the 404 paths for POST too.
-  // An empty JSON POST is harmless; any non-404 answer means the route exists.
+  // Many frameworks answer a POST-only route with 404 to GET. Ask with OPTIONS, which has no side effects,
+  // and read the Allow header. A POST probe here could create accounts or store files on the target.
   const notFound = probes.filter((p) => p.status === 404).map((p) => p.path);
-  const postProbes = await Promise.all(notFound.map(async (path) => {
+  const optionsProbes = await Promise.all(notFound.map(async (path) => {
     try {
-      const r = await pinnedFetch(`${origin}${path}`, { method: "POST", headers: { ...BASE_HEADERS, "content-type": "application/json" }, body: "{}" }, pinIp);
-      return { path, status: r.status };
-    } catch { return { path, status: 0 }; }
+      const r = await pinnedFetch(`${origin}${path}`, { method: "OPTIONS", headers: BASE_HEADERS }, pinIp);
+      return { path, allow: r.headers.get("allow") ?? "" };
+    } catch { return { path, allow: "" }; }
   }));
-  for (const { path, status } of postProbes) {
-    if (status !== 0 && status !== 404 && status !== 410) out.set(`POST ${path}`, { method: "POST", path, middlewares: [] });
+  // Login paths are also accepted as POST without OPTIONS support: stage 1 sends a single wrong-password
+  // control request there anyway, and a login attempt is the purpose of that stage.
+  for (const { path, allow } of optionsProbes) {
+    const loginPath = /login|signin|sign-in|sign_in/i.test(path);
+    if (/\bPOST\b/i.test(allow) || loginPath) out.set(`POST ${path}`, { method: "POST", path, middlewares: [] });
   }
   return [...out.values()];
 }
@@ -125,6 +130,13 @@ export async function runUrlScan(job: UrlScanJob, opts: UrlScanOptions): Promise
   const routes = await discoverRoutes(origin, pinIp, crawled.filter((r) => r.method === "GET" || r.method === "POST"));
   if (routes.length === 0) routes.push({ method: "GET", path: checked.url.pathname || "/", middlewares: [] });
   routes.splice(40);
+  // Write-type POST routes (sign-up, upload, password reset, orders, ...) are never probed: a probe there
+  // would create accounts, store files or send email on the target. Login endpoints stay (stage 1 uses them).
+  const WRITE_ROUTE_RE = /register|signup|sign-up|upload|import|avatar|attach|reset|forgot|password|create|delete|remove|update|order|checkout|pay|transfer|comment|profile|settings|change|invite|subscribe|send|email/i;
+  const LOGIN_ROUTE_RE = /login|signin|sign-in|sign_in/i;
+  const writeRoutes = routes.filter((r) => r.method === "POST" && WRITE_ROUTE_RE.test(r.path) && !LOGIN_ROUTE_RE.test(r.path));
+  for (const r of writeRoutes) routes.splice(routes.indexOf(r), 1);
+  if (writeRoutes.length) job.notes.push(`Skipped ${writeRoutes.length} write-type POST route(s) (${writeRoutes.map((r) => r.path).join(", ")}): probing them could change data on the target.`);
 
   const bank = buildBank(port);
   job.progress.probesInBank = bank.length;
@@ -156,6 +168,55 @@ export async function runUrlScan(job: UrlScanJob, opts: UrlScanOptions): Promise
     return r;
   };
   const urlFor = (route: DiscoveredRoute) => new URL(fillPath(route.path), origin);
+
+  // Stage 2 (admin pages) and stage 1 (default credentials), both authorized-targets only.
+  // Stage 2 runs first because it can find login forms that stage 1 also needs.
+  const stageCtx = {
+    origin,
+    host: checked.url.hostname,
+    routes,
+    http,
+    record: (f: UrlFinding) => { job.findings.push(f); },
+    note: (t: string) => { job.notes.push(t); },
+    halt: (reason: string) => { stop = reason; },
+  };
+  const loginForms = await runAdminStage(stageCtx);
+  await runLoginStage(stageCtx, loginForms);
+
+  // Stage 3a: the 120-technique catalog (canary and differential probes). Write-type checks are excluded:
+  // they create accounts or send emails on the target, which an authorized scan must not do.
+  const rootRes = await http("GET", `${origin}/`, BASE_HEADERS);
+  const suite = await runAttackSuite({
+    base: origin,
+    isHttps: checked.url.protocol === "https:",
+    routes,
+    corpus: rootRes ? [{ url: `${origin}/`, status: rootRes.status, body: rootRes.text, headers: rootRes.headers }] : [],
+    rootHeaders: rootRes?.headers ?? new Headers(),
+    probe: async (url, init) => {
+      const headers: Record<string, string> = { ...BASE_HEADERS };
+      for (const [k, v] of Object.entries((init?.headers ?? {}) as Record<string, string>)) headers[k.toLowerCase()] = v;
+      const r = await http(init?.method ?? "GET", url, headers, typeof init?.body === "string" ? init.body : undefined);
+      return r ? { status: r.status, text: r.text, headers: r.headers } : null;
+    },
+    addFinding: (f: RawFinding) => {
+      job.findings.push({
+        category: "catalog",
+        title: f.title,
+        severity: f.severity,
+        cwe: f.cwe ?? "",
+        method: f.method,
+        endpoint: f.endpoint,
+        param: "-",
+        payload: f.evidence.payload ?? "",
+        evidence: `${f.evidence.detail ?? ""}${f.evidence.responseSnippet ? ` Response: ${f.evidence.responseSnippet}` : ""}`,
+        fix: "Fix the flaw named in the title: validate input on the server, enforce authorization on every route, and never build commands, queries or responses from raw input. The CWE gives the standard reference.",
+      });
+    },
+    log: () => {},
+    enabled: (group) => group !== "write",
+  });
+  const catalogFindings = job.findings.filter((f) => f.category === "catalog").length;
+  job.notes.push(`Stage 3a (catalog): ${suite.checksRun} checks, ${catalogFindings} confirmed; ${suite.coverage.manual} techniques are manual-only and were not attempted.`);
 
   const sendParam = (route: DiscoveredRoute, param: string, value: string, key = param): Promise<Resp | null> => {
     if (route.method === "POST") {
@@ -318,6 +379,10 @@ export async function runUrlScan(job: UrlScanJob, opts: UrlScanOptions): Promise
         if (r && r.text.includes(probe.value)) return `${probe.name} value is reflected in the response body (absolute links are built from it)`;
         return null;
       }
+      // Handled by access-stages.ts, not by payload probes.
+      case "default-credentials":
+      case "unauth-admin":
+        return null;
     }
   }
 

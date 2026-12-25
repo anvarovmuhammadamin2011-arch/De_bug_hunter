@@ -120,6 +120,28 @@ CREATE TABLE IF NOT EXISTS audit_reports (
   attack_chain TEXT,
   remediation_order TEXT
 );
+CREATE TABLE IF NOT EXISTS verified_domains (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  host TEXT NOT NULL,
+  token TEXT NOT NULL,
+  verified_at TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE(user_id, host)
+);
+CREATE TABLE IF NOT EXISTS url_scans (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  domain_id TEXT,
+  target_url TEXT NOT NULL,
+  status TEXT NOT NULL,
+  progress TEXT NOT NULL DEFAULT '{}',
+  findings TEXT NOT NULL DEFAULT '[]',
+  notes TEXT NOT NULL DEFAULT '[]',
+  error TEXT,
+  created_at TEXT NOT NULL,
+  finished_at TEXT
+);
 `);
   // Migrations for older local databases (add missing columns, ignore duplicates).
   const addIfMissing = async (table: string, col: string, type: string) => {
@@ -420,3 +442,105 @@ export async function claimPaymentEvent(providerEventId: string, payload: unknow
 }
 
 export function newId(): string { return randomUUID(); }
+
+/* ----------------------- domain ownership & URL scans ----------------------- */
+
+export interface DomainRow { id: string; userId: string; host: string; token: string; verifiedAt: string | null; createdAt: string }
+
+function rowToDomain(r: Row): DomainRow {
+  return {
+    id: r.id as string, userId: r.user_id as string, host: r.host as string, token: r.token as string,
+    verifiedAt: (r.verified_at as string | null) ?? null, createdAt: r.created_at as string,
+  };
+}
+
+export async function createDomain(userId: string, host: string, token: string): Promise<DomainRow> {
+  const row: DomainRow = { id: newId(), userId, host, token, verifiedAt: null, createdAt: new Date().toISOString() };
+  await driver.run(
+    "INSERT INTO verified_domains (id, user_id, host, token, verified_at, created_at) VALUES (?, ?, ?, ?, NULL, ?)",
+    [row.id, userId, host, token, row.createdAt],
+  );
+  return row;
+}
+
+export async function getDomainByUserHost(userId: string, host: string): Promise<DomainRow | null> {
+  const r = await driver.get("SELECT * FROM verified_domains WHERE user_id = ? AND host = ?", [userId, host]);
+  return r ? rowToDomain(r) : null;
+}
+
+export async function getDomainForUser(id: string, userId: string): Promise<DomainRow | null> {
+  const r = await driver.get("SELECT * FROM verified_domains WHERE id = ? AND user_id = ?", [id, userId]);
+  return r ? rowToDomain(r) : null;
+}
+
+export async function listDomainsForUser(userId: string): Promise<DomainRow[]> {
+  return (await driver.all("SELECT * FROM verified_domains WHERE user_id = ? ORDER BY created_at DESC", [userId])).map(rowToDomain);
+}
+
+export async function markDomainVerified(id: string): Promise<void> {
+  await driver.run("UPDATE verified_domains SET verified_at = ? WHERE id = ?", [new Date().toISOString(), id]);
+}
+
+export async function hasVerifiedDomain(userId: string, host: string): Promise<DomainRow | null> {
+  const r = await driver.get(
+    "SELECT * FROM verified_domains WHERE user_id = ? AND host = ? AND verified_at IS NOT NULL", [userId, host],
+  );
+  return r ? rowToDomain(r) : null;
+}
+
+export interface UrlScanRow {
+  id: string; userId: string; domainId: string | null; targetUrl: string; status: string;
+  progress: Record<string, unknown>; findings: unknown[]; notes: string[]; error: string | null;
+  createdAt: string; finishedAt: string | null;
+}
+
+function rowToScan(r: Row): UrlScanRow {
+  return {
+    id: r.id as string, userId: r.user_id as string, domainId: (r.domain_id as string | null) ?? null,
+    targetUrl: r.target_url as string, status: r.status as string,
+    progress: JSON.parse((r.progress as string) || "{}"), findings: JSON.parse((r.findings as string) || "[]"),
+    notes: JSON.parse((r.notes as string) || "[]"), error: (r.error as string | null) ?? null,
+    createdAt: r.created_at as string, finishedAt: (r.finished_at as string | null) ?? null,
+  };
+}
+
+export async function insertUrlScan(args: { id: string; userId: string; domainId: string | null; targetUrl: string; createdAt: string }): Promise<void> {
+  await driver.run(
+    "INSERT INTO url_scans (id, user_id, domain_id, target_url, status, created_at) VALUES (?, ?, ?, ?, 'QUEUED', ?)",
+    [args.id, args.userId, args.domainId, args.targetUrl, args.createdAt],
+  );
+}
+
+export async function saveUrlScanResult(
+  id: string,
+  status: "DONE" | "FAILED",
+  result: { progress: Record<string, unknown>; findings: unknown[]; notes: string[]; error: string | null; finishedAt: string },
+): Promise<void> {
+  await driver.run(
+    "UPDATE url_scans SET status = ?, progress = ?, findings = ?, notes = ?, error = ?, finished_at = ? WHERE id = ?",
+    [status, JSON.stringify(result.progress), JSON.stringify(result.findings), JSON.stringify(result.notes), result.error, result.finishedAt, id],
+  );
+}
+
+export async function getUrlScan(id: string): Promise<UrlScanRow | null> {
+  const r = await driver.get("SELECT * FROM url_scans WHERE id = ?", [id]);
+  return r ? rowToScan(r) : null;
+}
+
+export async function listUrlScansForUser(userId: string, limit = 50): Promise<UrlScanRow[]> {
+  return (await driver.all("SELECT * FROM url_scans WHERE user_id = ? ORDER BY created_at DESC LIMIT ?", [userId, limit])).map(rowToScan);
+}
+
+export async function countActiveUrlScans(userId: string): Promise<number> {
+  const r = await driver.get("SELECT COUNT(*) AS n FROM url_scans WHERE user_id = ? AND status IN ('QUEUED', 'RUNNING')", [userId]);
+  return Number(r?.n ?? 0);
+}
+
+/** A scan cannot survive a restart: anything still queued or running is marked failed. */
+export async function failInterruptedUrlScans(): Promise<number> {
+  const res = await driver.run(
+    "UPDATE url_scans SET status = 'FAILED', error = 'server restarted before the scan finished', finished_at = ? WHERE status IN ('QUEUED', 'RUNNING')",
+    [new Date().toISOString()],
+  );
+  return res.changes;
+}

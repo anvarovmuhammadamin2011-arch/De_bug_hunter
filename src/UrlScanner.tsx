@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type UrlFinding, type UrlScanJob } from "./api";
+import { api, getToken, type DomainView, type UrlFinding, type UrlScanJob } from "./api";
 
 const SEVERITIES = ["CRITICAL", "HIGH", "MEDIUM", "LOW"] as const;
 
@@ -37,11 +37,19 @@ export function UrlScanner() {
   const [job, setJob] = useState<UrlScanJob | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [domains, setDomains] = useState<DomainView[]>([]);
+  const [newHost, setNewHost] = useState("");
+  const [domainMsg, setDomainMsg] = useState<string | null>(null);
   const timer = useRef<number | null>(null);
 
-  // Poll the scan every 2 s while it runs; the effect stops on its own when the job is DONE or FAILED.
+  const loadDomains = async () => {
+    try { setDomains((await api.domains()).domains); } catch { /* not signed in: the panel stays empty */ }
+  };
+  useEffect(() => { void loadDomains(); }, []);
+
+  // Poll the scan every 2 s while it is queued or running.
   useEffect(() => {
-    if (!job || job.status !== "RUNNING") return;
+    if (!job || (job.status !== "QUEUED" && job.status !== "RUNNING")) return;
     timer.current = window.setTimeout(async () => {
       try {
         setJob(await api.urlScanStatus(job.id));
@@ -52,6 +60,30 @@ export function UrlScanner() {
     return () => { if (timer.current) window.clearTimeout(timer.current); };
   }, [job]);
 
+  const addDomain = async () => {
+    setDomainMsg(null);
+    if (!newHost.trim()) { setDomainMsg("Avval domen kiriting, masalan app.example.com"); return; }
+    try {
+      const d = await api.addDomain(newHost.trim());
+      setNewHost("");
+      setDomainMsg(`Tokenni ${d.verifyUrl} manziliga joylashtiring, matni aynan shu bo'lsin: ${d.fileContent}`);
+      await loadDomains();
+    } catch (e) {
+      setDomainMsg(e instanceof Error ? e.message : "Domen qo'shilmadi");
+    }
+  };
+
+  const verifyDomain = async (id: string) => {
+    setDomainMsg(null);
+    try {
+      await api.verifyDomain(id);
+      setDomainMsg("Domen tasdiqlandi. Endi uni skanerlashingiz mumkin.");
+      await loadDomains();
+    } catch (e) {
+      setDomainMsg(e instanceof Error ? e.message : "Tasdiqlash o'tmadi");
+    }
+  };
+
   const start = async () => {
     setError(null);
     if (!url.trim()) { setError("Avval sayt manzilini kiriting, masalan https://app.example.com"); return; }
@@ -60,7 +92,7 @@ export function UrlScanner() {
     try {
       const started = await api.urlScanStart(url.trim(), true);
       setJob({
-        id: started.id, url: started.url, status: "RUNNING", startedAt: new Date().toISOString(),
+        id: started.id, url: started.url, status: "QUEUED", startedAt: new Date().toISOString(),
         progress: { sent: 0, budget: 0, probesInBank: 0, routes: 0 }, findings: [], notes: [],
       });
     } catch (e) {
@@ -70,16 +102,59 @@ export function UrlScanner() {
     }
   };
 
-  const running = job?.status === "RUNNING";
+  const downloadReport = async (id: string) => {
+    const res = await fetch(`${api.base}/api/url-scan/${encodeURIComponent(id)}/report.md`, {
+      headers: { authorization: `Bearer ${getToken() ?? ""}` },
+    });
+    if (!res.ok) { setError("Hisobot yuklanmadi"); return; }
+    const blob = await res.blob();
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = `debughunter-${id}.md`;
+    link.click();
+    URL.revokeObjectURL(link.href);
+  };
+
+  const running = job?.status === "QUEUED" || job?.status === "RUNNING";
   const sorted = job ? [...job.findings].sort((a, b) => SEVERITIES.indexOf(a.severity as never) - SEVERITIES.indexOf(b.severity as never)) : [];
   const counts = SEVERITIES.map((s) => [s, sorted.filter((f) => f.severity === s).length] as const);
   const pct = job && job.progress.budget ? Math.min(100, Math.round((job.progress.sent / job.progress.budget) * 100)) : 0;
 
   return (
     <section className="mt-5 bg-white border border-[#E2E8F0] rounded-2xl p-5 sm:p-6">
-      <h2 className="text-lg font-bold text-[#0F172A]">Sayt URL'ini tekshirish</h2>
+      <h2 className="text-lg font-bold text-[#0F172A]">Domenlarim</h2>
       <p className="mt-1 text-sm text-[#475569]">
-        Sayt manzilini kiriting: tizim sahifalarni topadi va 1000+ hujum variantini (SQLi, XSS, command injection, SSRF, XXE, path traversal va boshqalar) yuboradi. Faqat tasdiqlangan zaifliklar ro'yxatda chiqadi.
+        Faqat o'zingiz egasi bo'lgan saytlarni skanerlash mumkin. Domenni qo'shing, tokenni sayt ildizidagi <span className="font-mono">/.well-known/debughunter-verify.txt</span> fayliga joylang va tasdiqlang.
+      </p>
+      <div className="mt-4 flex flex-col sm:flex-row gap-2">
+        <input
+          value={newHost}
+          onChange={(e) => setNewHost(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter") void addDomain(); }}
+          placeholder="app.example.com"
+          className="flex-1 font-mono text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl px-3.5 py-3 outline-none focus:border-[#2563EB] focus:bg-white focus:ring-2 focus:ring-[#2563EB]/15"
+        />
+        <button onClick={() => void addDomain()} className="bg-white border border-[#2563EB] text-[#2563EB] hover:bg-[#EFF6FF] text-sm font-semibold px-4 py-3 rounded-xl">Domen qo'shish</button>
+      </div>
+      {domainMsg && <p className="mt-3 text-sm text-[#475569] break-all">{domainMsg}</p>}
+      {domains.length > 0 && (
+        <ul className="mt-3 grid gap-2">
+          {domains.map((d) => (
+            <li key={d.id} className="flex flex-wrap items-center justify-between gap-2 border border-[#E2E8F0] rounded-xl px-3.5 py-2.5">
+              <span className="font-mono text-sm text-[#0F172A]">{d.host}</span>
+              {d.verified ? (
+                <span className="text-xs font-semibold text-[#15803D]">Tasdiqlangan</span>
+              ) : (
+                <button onClick={() => void verifyDomain(d.id)} className="text-xs font-semibold text-[#2563EB] hover:underline">Tekshirish</button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <h2 className="mt-8 text-lg font-bold text-[#0F172A]">Sayt URL'ini tekshirish</h2>
+      <p className="mt-1 text-sm text-[#475569]">
+        Skaner uch bosqichda ishlaydi: admin sahifalar, standart parollar (har bir hisob uchun eng ko'pi 3 urinish), keyin server hujumlari (1000+ payload). Faqat tasdiqlangan domenlar tekshiriladi va faqat tasdiqlangan zaifliklar chiqadi.
       </p>
 
       <div className="mt-4 flex flex-col sm:flex-row gap-2">
@@ -112,7 +187,9 @@ export function UrlScanner() {
             Sayt: <span className="font-mono text-[#0F172A]">{job.url}</span>
           </div>
 
-          {running && (
+          {job.status === "QUEUED" && <p className="mt-3 text-sm text-[#475569]">Navbatda turibdi. Serverda boshqa skanlar ishlayotgan bo'lishi mumkin.</p>}
+
+          {job.status === "RUNNING" && (
             <div className="mt-3">
               <div className="h-2 bg-[#E2E8F0] rounded-full overflow-hidden">
                 <div className="h-2 bg-[#2563EB] transition-all" style={{ width: `${pct}%` }} />
@@ -132,9 +209,12 @@ export function UrlScanner() {
                   <span key={s} className={`text-xs font-bold px-2.5 py-1 rounded-lg border ${SEV_CLASS[s]}`}>{s}: {n}</span>
                 ))}
               </div>
-              <p className="mt-3 text-sm font-semibold text-[#0F172A]">
-                {sorted.length === 0 ? "Tasdiqlangan zaiflik topilmadi." : `${sorted.length} ta tasdiqlangan zaiflik topildi.`}
-              </p>
+              <div className="mt-3 flex flex-wrap items-center gap-3">
+                <p className="text-sm font-semibold text-[#0F172A]">
+                  {sorted.length === 0 ? "Tasdiqlangan zaiflik topilmadi." : `${sorted.length} ta tasdiqlangan zaiflik topildi.`}
+                </p>
+                <button onClick={() => void downloadReport(job.id)} className="text-xs font-semibold text-[#2563EB] hover:underline">Hisobotni yuklab olish (.md)</button>
+              </div>
               <div className="mt-3 grid gap-3">
                 {sorted.map((f, i) => <FindingCard key={`${f.category}-${f.endpoint}-${f.param}-${i}`} f={f} />)}
               </div>

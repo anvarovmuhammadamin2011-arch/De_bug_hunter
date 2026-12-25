@@ -17,11 +17,13 @@ import type { Severity } from "./types.js";
 export type Category =
   | "sqli-error" | "sqli-boolean" | "sqli-header" | "xss-reflected" | "path-traversal"
   | "os-command" | "ssti" | "ssrf-loopback" | "open-redirect" | "nosql-operator"
-  | "crlf-injection" | "xxe" | "host-header";
+  | "crlf-injection" | "xxe" | "host-header" | "default-credentials" | "unauth-admin";
 
 export interface CategoryInfo { title: string; severity: Severity; cwe: string; fix: string }
 
 export const CATEGORY_INFO: Record<Category, CategoryInfo> = {
+  "default-credentials": { title: "Default or Weak Credentials Accepted", severity: "CRITICAL", cwe: "CWE-1392", fix: "Remove default accounts, enforce strong unique passwords, and add rate limiting and account lockout to the login endpoint." },
+  "unauth-admin": { title: "Admin Area Reachable Without Authentication", severity: "CRITICAL", cwe: "CWE-306", fix: "Require authentication and an admin role check on every admin route and admin API." },
   "sqli-error": { title: "SQL Injection (error-based)", severity: "HIGH", cwe: "CWE-89", fix: "Use parameterized queries; never concatenate input into SQL; do not show database errors to users." },
   "sqli-boolean": { title: "SQL Injection (boolean-based)", severity: "HIGH", cwe: "CWE-89", fix: "Use parameterized queries; validate numeric input as numbers." },
   "sqli-header": { title: "SQL Injection via HTTP header", severity: "HIGH", cwe: "CWE-89", fix: "Never build SQL from User-Agent, Referer or X-Forwarded-For values." },

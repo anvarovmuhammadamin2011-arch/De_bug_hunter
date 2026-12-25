@@ -1,0 +1,4 @@
+{
+  "_comment": "Operator-only hosts that every signed-in user may scan (lab hosts). Do NOT list customer sites here: users must verify ownership with a token instead.",
+  "hosts": ["localhost", "127.0.0.1"]
+}

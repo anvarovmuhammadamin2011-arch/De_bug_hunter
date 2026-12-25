@@ -146,9 +146,14 @@ export interface UrlFinding {
   method: string; endpoint: string; param: string; payload: string; evidence: string; fix: string;
 }
 export interface UrlScanJob {
-  id: string; url: string; status: "RUNNING" | "DONE" | "FAILED"; startedAt: string; finishedAt?: string;
+  id: string; url: string; status: "QUEUED" | "RUNNING" | "DONE" | "FAILED"; startedAt: string; finishedAt?: string;
   progress: { sent: number; budget: number; probesInBank: number; routes: number };
   findings: UrlFinding[]; notes: string[]; error?: string;
+}
+
+export interface DomainView {
+  id: string; host: string; verified: boolean; verifiedAt: string | null;
+  token: string; verifyUrl: string; fileContent: string;
 }
 
 export const api = {
@@ -178,6 +183,9 @@ export const api = {
       method: "POST", body: JSON.stringify({ url, confirmAuthorized }),
     }),
   urlScanStatus: (id: string) => req<UrlScanJob>(`/api/url-scan/${encodeURIComponent(id)}`),
+  domains: () => req<{ domains: DomainView[] }>("/api/domains"),
+  addDomain: (host: string) => req<DomainView>("/api/domains", { method: "POST", body: JSON.stringify({ host }) }),
+  verifyDomain: (id: string) => req<DomainView>(`/api/domains/${encodeURIComponent(id)}/verify`, { method: "POST", body: "{}" }),
   verifyScan: (keyId: string) =>
     req<{ keyId: string; key: string; verifyOf: string; onlyTypes: string[]; targetUrl: string; status: KeyStatus }>(`/api/scans/${encodeURIComponent(keyId)}/verify`, { method: "POST", body: "{}" }),
   createGitHubPR: (args: { repo: string; token: string; files: { path: string; content: string }[]; title?: string }) =>

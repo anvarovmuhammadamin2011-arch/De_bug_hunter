@@ -746,7 +746,8 @@ export async function runScanner(baseUrl: string, routes: DiscoveredRoute[], pro
     probe,
     addFinding,
     log: progress.log,
-    enabled: (g) => !only || only.has(g) || only.has("attack"),
+    // Write-type probes (account creation, reset emails) are off unless explicitly requested.
+    enabled: (g) => (g === "write" ? Boolean(only?.has("write")) : !only || only.has(g) || only.has("attack")),
   });
   checksRun += attackResult.checksRun;
   passedChecks.push(...attackResult.passedChecks);

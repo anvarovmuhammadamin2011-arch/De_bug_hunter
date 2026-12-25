@@ -364,7 +364,8 @@ export async function runAttackSuite(ctx: AttackContext): Promise<AttackSuiteRes
   }
 
   // ---------- #23 host-header reflection on reset + #104 cache poisoning ----------
-  {
+  // Write-type check: POSTs a password-reset request (may send email). Runs only when "write" is enabled.
+  if (ctx.enabled("write")) {
     const resetRoutes = routes.filter((r) => /reset|forgot|password/i.test(r.path)).slice(0, 2);
     const evil = `evil-${canary("HOST").toLowerCase()}.example`;
     for (const route of resetRoutes) {
@@ -455,7 +456,8 @@ export async function runAttackSuite(ctx: AttackContext): Promise<AttackSuiteRes
   }
 
   // ---------- #41/#42/#43 CSRF (simple-request acceptance, potential) ----------
-  {
+  // Write-type check: sends state-changing POSTs to the target. Runs only when "write" is enabled.
+  if (ctx.enabled("write")) {
     const stateful = postRoutes.filter((r) => /create|update|delete|transfer|pay|order|comment|profile|settings|upload|change|add/i.test(r.path)).slice(0, 3);
     for (const route of stateful) {
       const path = fillParams(route.path);
@@ -668,7 +670,8 @@ export async function runAttackSuite(ctx: AttackContext): Promise<AttackSuiteRes
   }
 
   // ---------- #81-84 file upload (harmless canary content only) ----------
-  {
+  // Write-type check: stores files on the target. Runs only when the "write" group is enabled.
+  if (ctx.enabled("write")) {
     const uploadRoutes = postRoutes.filter((r) => /upload|import|avatar|file|attachment/i.test(r.path)).slice(0, 2);
     const boundary = `----DHProbe${canary("B")}`;
     const upload = async (path: string, filename: string, mime: string) => {
@@ -799,7 +802,8 @@ export async function runAttackSuite(ctx: AttackContext): Promise<AttackSuiteRes
   }
 
   // ---------- #104 already (host probe); #109 mass assignment ----------
-  {
+  // Write-type check: creates a real account on the target. Runs only when the "write" group is enabled.
+  if (ctx.enabled("write")) {
     const regRoutes = postRoutes.filter((r) => /register|signup|sign-up|users|accounts/i.test(r.path)).slice(0, 2);
     for (const route of regRoutes) {
       const path = fillParams(route.path);

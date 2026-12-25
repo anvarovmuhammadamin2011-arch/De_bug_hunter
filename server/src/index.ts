@@ -12,12 +12,16 @@ import {
   maskHint, maskKey, newId, saveReport, setKeyStatus, setUserCiTokenHash, updateUserOAuth,
 } from "./db.js";
 import { crawlTarget } from "./crawler.js";
-import { assertPublicTarget } from "./ssrf.js";
+import { assertPublicTarget, pinnedFetch } from "./ssrf.js";
 import { decryptSecret, encryptSecret, exchangeOAuthCode, getBearerUserId, hashPassword, oauthConfigured, oauthStartUrl, requireAuth, signToken, verifyPassword, type AuthenticatedRequest, type OAuthProvider } from "./auth.js";
 import { passiveHeaderAudit } from "./passive.js";
 import { scanGitHubRepo } from "./repo-scanner.js";
 import { runScanner } from "./scanner.js";
-import { runUrlScan, type UrlScanJob } from "./url-scanner.js";
+import type { UrlFinding, UrlScanJob } from "./url-scanner.js";
+import { matchScope } from "./scope.js";
+import { enqueueScan, liveJob, queueFull } from "./scan-queue.js";
+import { renderReportMarkdown } from "./scan-report.js";
+import { createDomain, getDomainByUserHost, getDomainForUser, listDomainsForUser, markDomainVerified, hasVerifiedDomain, insertUrlScan, countActiveUrlScans, getUrlScan, listUrlScansForUser, failInterruptedUrlScans, type DomainRow, type UrlScanRow } from "./db.js";
 import { ATTACK_CATALOG, catalogCoverage } from "./attack-catalog.js";
 import { envAllowsPrivateTargets } from "./ssrf.js";
 import type {
@@ -637,13 +641,71 @@ app.post("/api/scans/:keyId/verify", requireAuth, rateLimit(10), async (req: Aut
 });
 
 /**
- * URL scanner: crawl + wordlist discovery, then the payload bank (~1100 variants)
- * against every live parameter. Only confirmed findings are returned.
- * Requires an explicit per-scan authorization flag, the SSRF guard, and an auth'd user.
+ * URL scanner access model. Only the owner of a site can scan it:
+ *  1. POST /api/domains gives the signed-in user a token for a host.
+ *  2. The owner publishes that token at https://<host>/.well-known/debughunter-verify.txt.
+ *  3. POST /api/domains/:id/verify fetches the file; a match marks the domain verified for that user.
+ * Scans are allowed only for hosts verified by the requesting user, or hosts listed in
+ * server/authorized-targets.json (operator-only; every signed-in user can reach those hosts).
  */
-const URL_SCAN_BUDGET = 8000;
-const URL_SCAN_DEADLINE_MS = 10 * 60_000;
-const urlScanJobs = new Map<string, UrlScanJob>();
+const VERIFY_PATH = "/.well-known/debughunter-verify.txt";
+
+function domainView(d: DomainRow) {
+  return {
+    id: d.id, host: d.host, verified: d.verifiedAt !== null, verifiedAt: d.verifiedAt,
+    token: d.token, verifyUrl: `https://${d.host}${VERIFY_PATH}`,
+    fileContent: d.token,
+  };
+}
+
+async function fetchVerifyFile(host: string): Promise<string | null> {
+  for (const scheme of ["https", "http"]) {
+    const url = `${scheme}://${host}${VERIFY_PATH}`;
+    try {
+      const checked = await assertPublicTarget(url, envAllowsPrivateTargets());
+      const r = await pinnedFetch(url, { method: "GET", headers: { "user-agent": "DebugHunter-Verify/1.0" } }, checked.addresses[0]);
+      if (r.status === 200) return r.text;
+    } catch { /* try the next scheme */ }
+  }
+  return null;
+}
+
+app.get("/api/domains", requireAuth, async (req: AuthenticatedRequest, res) => {
+  const domains = await listDomainsForUser(req.userId!);
+  return res.json({ domains: domains.map(domainView) });
+});
+
+app.post("/api/domains", requireAuth, rateLimit(20), async (req: AuthenticatedRequest, res) => {
+  const parsed = normalizeTargetUrl(typeof req.body?.host === "string" ? req.body.host : "");
+  if (!parsed || !["http:", "https:"].includes(parsed.protocol)) {
+    return res.status(400).json({ error: "Enter a host you own, e.g. app.example.com" });
+  }
+  const host = parsed.hostname.toLowerCase();
+  let domain = await getDomainByUserHost(req.userId!, host);
+  if (!domain) domain = await createDomain(req.userId!, host, `dh-verify-${randomBytes(16).toString("hex")}`);
+  return res.status(domain.verifiedAt ? 200 : 201).json(domainView(domain));
+});
+
+app.post("/api/domains/:id/verify", requireAuth, rateLimit(20), async (req: AuthenticatedRequest, res) => {
+  const domain = await getDomainForUser(String(req.params.id), req.userId!);
+  if (!domain) return res.status(404).json({ error: "Domain not found" });
+  const served = await fetchVerifyFile(domain.host);
+  if (served === null || served.trim() !== domain.token) {
+    return res.status(422).json({
+      verified: false,
+      error: `The token was not found at https://${domain.host}${VERIFY_PATH}. Publish exactly the token text and try again.`,
+    });
+  }
+  await markDomainVerified(domain.id);
+  return res.json(domainView({ ...domain, verifiedAt: new Date().toISOString() }));
+});
+
+function scanView(s: UrlScanRow) {
+  return {
+    id: s.id, url: s.targetUrl, status: s.status, startedAt: s.createdAt, finishedAt: s.finishedAt,
+    progress: s.progress, findings: s.findings as UrlFinding[], notes: s.notes, error: s.error,
+  };
+}
 
 app.post("/api/url-scan", requireAuth, rateLimit(5), async (req: AuthenticatedRequest, res) => {
   const parsed = normalizeTargetUrl(typeof req.body?.url === "string" ? req.body.url : "");
@@ -653,35 +715,63 @@ app.post("/api/url-scan", requireAuth, rateLimit(5), async (req: AuthenticatedRe
   if (req.body?.confirmAuthorized !== true) {
     return res.status(400).json({ error: "Confirm that you own this site or have written permission to test it." });
   }
+  const userId = req.userId!;
+  const host = parsed.hostname.toLowerCase();
+  const domain = await hasVerifiedDomain(userId, host);
+  const operatorListed = matchScope(host) !== null;
+  if (!domain && !operatorListed) {
+    return res.status(403).json({ error: `${host} is not verified for your account. Add it with POST /api/domains, publish the token, and verify it first.` });
+  }
   try {
     await assertPublicTarget(parsed.toString(), envAllowsPrivateTargets());
   } catch (e) {
     return res.status(403).json({ error: e instanceof Error ? e.message : "Target blocked by SSRF guard" });
   }
-  const running = [...urlScanJobs.values()].filter((j) => j.ownerId === (req.userId ?? null) && j.status === "RUNNING").length;
-  if (running >= 2) return res.status(429).json({ error: "You already have 2 scans running. Wait for one to finish." });
+  if ((await countActiveUrlScans(userId)) >= 2) {
+    return res.status(429).json({ error: "You already have 2 scans queued or running. Wait for one to finish." });
+  }
+  if (queueFull()) return res.status(503).json({ error: "The scan queue is full. Try again in a few minutes." });
 
   const id = randomUUID();
+  const createdAt = new Date().toISOString();
   const job: UrlScanJob = {
-    id, ownerId: req.userId ?? null, url: parsed.toString(), status: "RUNNING", startedAt: new Date().toISOString(),
-    progress: { sent: 0, budget: URL_SCAN_BUDGET, probesInBank: 0, routes: 0 }, findings: [], notes: [],
+    id, ownerId: userId, url: parsed.toString(), status: "QUEUED", startedAt: createdAt,
+    progress: { sent: 0, budget: 8000, probesInBank: 0, routes: 0 }, findings: [], notes: [],
   };
-  urlScanJobs.set(id, job);
-  void runUrlScan(job, { budget: URL_SCAN_BUDGET, deadlineMs: URL_SCAN_DEADLINE_MS, concurrency: 8 })
-    .then(() => { job.status = "DONE"; job.finishedAt = new Date().toISOString(); })
-    .catch((err) => {
-      job.status = "FAILED";
-      job.error = err instanceof Error ? err.message : String(err);
-      job.finishedAt = new Date().toISOString();
-    });
-  return res.status(202).json({ id, status: "RUNNING", url: job.url });
+  await insertUrlScan({ id, userId, domainId: domain?.id ?? null, targetUrl: job.url, createdAt });
+  console.log(`[url-scan] ${id} queued for ${host} (owner ${userId}, ${domain ? "verified domain" : "operator-listed"})`);
+  enqueueScan(id, host, job);
+  return res.status(202).json({ id, status: "QUEUED", url: job.url });
+});
+
+app.get("/api/url-scan", requireAuth, async (req: AuthenticatedRequest, res) => {
+  const scans = await listUrlScansForUser(req.userId!);
+  return res.json({
+    scans: scans.map((s) => ({
+      id: s.id, url: s.targetUrl, status: s.status, createdAt: s.createdAt, finishedAt: s.finishedAt,
+      findingCount: (s.findings as UrlFinding[]).length,
+    })),
+  });
 });
 
 app.get("/api/url-scan/:id", requireAuth, async (req: AuthenticatedRequest, res) => {
-  const job = urlScanJobs.get(String(req.params.id));
-  if (!job) return res.status(404).json({ error: "Scan not found" });
-  if (job.ownerId && job.ownerId !== req.userId) return res.status(403).json({ error: "Forbidden: this scan belongs to another user" });
-  return res.json(job);
+  const scan = await getUrlScan(String(req.params.id));
+  if (!scan || scan.userId !== req.userId) return res.status(404).json({ error: "Scan not found" });
+  const live = liveJob(scan.id);
+  if (live) return res.json({ ...scanView(scan), status: live.status, progress: live.progress, findings: live.findings, notes: live.notes });
+  return res.json(scanView(scan));
+});
+
+app.get("/api/url-scan/:id/report.md", requireAuth, async (req: AuthenticatedRequest, res) => {
+  const scan = await getUrlScan(String(req.params.id));
+  if (!scan || scan.userId !== req.userId) return res.status(404).json({ error: "Scan not found" });
+  if (scan.status !== "DONE") return res.status(409).json({ error: "The report is available when the scan is done." });
+  const md = renderReportMarkdown({
+    id: scan.id, targetUrl: scan.targetUrl, finishedAt: scan.finishedAt,
+    findings: scan.findings as UrlFinding[], notes: scan.notes,
+  });
+  res.setHeader("content-disposition", `attachment; filename="debughunter-${scan.id}.md"`);
+  return res.type("text/markdown").send(md);
 });
 
 /** Dynamic trust badge — public SVG, safe to embed anywhere. */
@@ -1204,6 +1294,8 @@ async function waitForHealth(port: number, timeoutMs: number): Promise<boolean> 
 }
 
 await initDb();
+const interrupted = await failInterruptedUrlScans();
+if (interrupted > 0) console.log(`[url-scan] marked ${interrupted} interrupted scan(s) as failed`);
 
 app.listen(PORT, () => {
   console.log(`[debughunter-backend] listening on http://127.0.0.1:${PORT}`);
