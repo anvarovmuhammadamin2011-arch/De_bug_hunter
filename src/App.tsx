@@ -9,6 +9,7 @@ import { CAPABILITY_TESTS, DOC_TABS, severityStyles } from "./data";
 import { CodeBlock, CopyBtn, DiffBlock, Logo, ScoreGauge, SectionHeading, StatusPill, Toast, copyText } from "./components";
 import { api, formatDate, getToken, setToken, type GeneratedKey, type GithubRepo, type KeyListItem, type ScanStatus, type Severity } from "./api";
 import { getLang, setLang, t, type Lang } from "./i18n";
+import { UrlScanner } from "./UrlScanner";
 
 /* ------------------------------ routing ------------------------------ */
 type Route = { name: "landing" | "dashboard" | "report" | "docs" | "auth"; id?: string; authMode?: "login" | "register" };
@@ -1001,6 +1002,7 @@ x-webhook-id: evt_… (idempotent)
                   <p className="mt-2.5 text-xs text-[#94A3B8] leading-relaxed">Har bir tekshiruvda shu ilovaning o‘zi (crawl qilingan endpointlari bilan birga) barcha mavjud attack’lar bilan uriladi — qaysi texnika tasdiqlansa, hisobotda <span className="font-mono font-bold text-red-500">#ID</span> bilan chiqadi, qolganlari “Passed checks” ga tushadi.</p>
 
                   {/* Rejim: link orqali / repo orqali */}
+                  <UrlScanner />
                   <section className="mt-5 bg-white border border-[#E2E8F0] rounded-2xl p-5 sm:p-6">
                     <div className="grid grid-cols-2 gap-1.5 p-1.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl max-w-md">
                       <button onClick={() => setScanMode("link")} className={`text-sm font-semibold px-3 py-2 rounded-lg flex items-center justify-center gap-2 ${scanMode === "link" ? "bg-white text-[#2563EB] border border-[#BFDBFE] shadow-sm" : "text-[#475569]"}`}><Globe size={15} /> Link orqali</button>

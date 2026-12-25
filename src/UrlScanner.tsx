@@ -1,0 +1,152 @@
+import { useEffect, useRef, useState } from "react";
+import { api, type UrlFinding, type UrlScanJob } from "./api";
+
+const SEVERITIES = ["CRITICAL", "HIGH", "MEDIUM", "LOW"] as const;
+
+const SEV_CLASS: Record<string, string> = {
+  CRITICAL: "bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]",
+  HIGH: "bg-[#FFF7ED] text-[#C2410C] border-[#FED7AA]",
+  MEDIUM: "bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]",
+  LOW: "bg-[#F0FDF4] text-[#15803D] border-[#BBF7D0]",
+};
+
+function FindingCard({ f }: { f: UrlFinding }) {
+  return (
+    <div className="border border-[#E2E8F0] rounded-xl p-4 bg-white">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className={`text-[11px] font-bold px-2 py-0.5 rounded-md border ${SEV_CLASS[f.severity] ?? ""}`}>{f.severity}</span>
+        <span className="text-sm font-semibold text-[#0F172A]">{f.title.split(" — ")[0]}</span>
+        <span className="text-xs text-[#94A3B8] font-mono">{f.cwe}</span>
+      </div>
+      <div className="mt-2 text-xs font-mono text-[#475569] break-all">
+        {f.method} {f.endpoint} · parametr: <span className="text-[#0F172A]">{f.param}</span>
+      </div>
+      <div className="mt-2 text-xs text-[#475569]">
+        <span className="font-semibold">Payload:</span>
+        <code className="block mt-1 font-mono text-[11px] bg-[#F8FAFC] border border-[#E2E8F0] rounded-md px-2 py-1.5 break-all">{f.payload}</code>
+      </div>
+      <p className="mt-2 text-xs text-[#475569]"><span className="font-semibold">Dalil:</span> {f.evidence}</p>
+      <p className="mt-2 text-xs text-[#15803D]"><span className="font-semibold">Tuzatish:</span> {f.fix}</p>
+    </div>
+  );
+}
+
+export function UrlScanner() {
+  const [url, setUrl] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const [job, setJob] = useState<UrlScanJob | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const timer = useRef<number | null>(null);
+
+  // Poll the scan every 2 s while it runs; the effect stops on its own when the job is DONE or FAILED.
+  useEffect(() => {
+    if (!job || job.status !== "RUNNING") return;
+    timer.current = window.setTimeout(async () => {
+      try {
+        setJob(await api.urlScanStatus(job.id));
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    }, 2000);
+    return () => { if (timer.current) window.clearTimeout(timer.current); };
+  }, [job]);
+
+  const start = async () => {
+    setError(null);
+    if (!url.trim()) { setError("Avval sayt manzilini kiriting, masalan https://app.example.com"); return; }
+    if (!confirmed) { setError("Davom etishdan oldin tasdiqlang: bu sayt sizniki yoki sizda yozma ruxsat bor."); return; }
+    setBusy(true);
+    try {
+      const started = await api.urlScanStart(url.trim(), true);
+      setJob({
+        id: started.id, url: started.url, status: "RUNNING", startedAt: new Date().toISOString(),
+        progress: { sent: 0, budget: 0, probesInBank: 0, routes: 0 }, findings: [], notes: [],
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Skan boshlanmadi");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const running = job?.status === "RUNNING";
+  const sorted = job ? [...job.findings].sort((a, b) => SEVERITIES.indexOf(a.severity as never) - SEVERITIES.indexOf(b.severity as never)) : [];
+  const counts = SEVERITIES.map((s) => [s, sorted.filter((f) => f.severity === s).length] as const);
+  const pct = job && job.progress.budget ? Math.min(100, Math.round((job.progress.sent / job.progress.budget) * 100)) : 0;
+
+  return (
+    <section className="mt-5 bg-white border border-[#E2E8F0] rounded-2xl p-5 sm:p-6">
+      <h2 className="text-lg font-bold text-[#0F172A]">Sayt URL'ini tekshirish</h2>
+      <p className="mt-1 text-sm text-[#475569]">
+        Sayt manzilini kiriting: tizim sahifalarni topadi va 1000+ hujum variantini (SQLi, XSS, command injection, SSRF, XXE, path traversal va boshqalar) yuboradi. Faqat tasdiqlangan zaifliklar ro'yxatda chiqadi.
+      </p>
+
+      <div className="mt-4 flex flex-col sm:flex-row gap-2">
+        <input
+          value={url}
+          onChange={(e) => setUrl(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter") void start(); }}
+          placeholder="https://sizning-saytingiz.uz"
+          className="flex-1 font-mono text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl px-3.5 py-3 outline-none focus:border-[#2563EB] focus:bg-white focus:ring-2 focus:ring-[#2563EB]/15"
+        />
+        <button
+          onClick={() => void start()}
+          disabled={busy || running}
+          className="bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-40 text-white text-sm font-semibold px-5 py-3 rounded-xl"
+        >
+          {running ? "Tekshirilmoqda…" : "Tekshirish"}
+        </button>
+      </div>
+
+      <label className="mt-3 flex items-start gap-2 text-xs text-[#475569]">
+        <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} className="mt-0.5" />
+        <span>Bu sayt menga tegishli yoki menda uni tekshirishga yozma ruxsat bor. Hujumlar sayt serveriga real so'rovlar yuboradi.</span>
+      </label>
+
+      {error && <p className="mt-3 text-sm text-[#B91C1C]">{error}</p>}
+
+      {job && (
+        <div className="mt-5">
+          <div className="text-sm text-[#475569]">
+            Sayt: <span className="font-mono text-[#0F172A]">{job.url}</span>
+          </div>
+
+          {running && (
+            <div className="mt-3">
+              <div className="h-2 bg-[#E2E8F0] rounded-full overflow-hidden">
+                <div className="h-2 bg-[#2563EB] transition-all" style={{ width: `${pct}%` }} />
+              </div>
+              <p className="mt-1.5 text-xs text-[#94A3B8]">
+                {job.progress.sent} / {job.progress.budget || "…"} so'rov · {job.progress.routes} marshrut · {job.progress.probesInBank || "…"} payload variant
+              </p>
+            </div>
+          )}
+
+          {job.status === "FAILED" && <p className="mt-3 text-sm text-[#B91C1C]">Skan to'xtadi: {job.error}</p>}
+
+          {job.status === "DONE" && (
+            <>
+              <div className="mt-4 flex flex-wrap gap-2">
+                {counts.map(([s, n]) => (
+                  <span key={s} className={`text-xs font-bold px-2.5 py-1 rounded-lg border ${SEV_CLASS[s]}`}>{s}: {n}</span>
+                ))}
+              </div>
+              <p className="mt-3 text-sm font-semibold text-[#0F172A]">
+                {sorted.length === 0 ? "Tasdiqlangan zaiflik topilmadi." : `${sorted.length} ta tasdiqlangan zaiflik topildi.`}
+              </p>
+              <div className="mt-3 grid gap-3">
+                {sorted.map((f, i) => <FindingCard key={`${f.category}-${f.endpoint}-${f.param}-${i}`} f={f} />)}
+              </div>
+              {job.notes.length > 0 && (
+                <ul className="mt-4 text-xs text-[#94A3B8] list-disc pl-5 space-y-1">
+                  {job.notes.map((n, i) => <li key={i}>{n}</li>)}
+                </ul>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

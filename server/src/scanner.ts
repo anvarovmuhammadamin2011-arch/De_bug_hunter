@@ -21,7 +21,7 @@ const AUTH_RE = /login|auth|signin|otp|password|reset/i;
 const SENSITIVE_RE = /admin|users|orders|delete|export|config|dashboard/i;
 // Strong DB-error signatures ONLY. A bare 5xx or generic "syntax error"/stack
 // text must never be reported as SQLi on its own (those are error-leak signals).
-const DB_ERROR_RE = /sql syntax|you have an error in your sql|unterminated quoted string|syntax error at or near|pg::|postgres(?:ql)? error|prisma(?:client)?(?:known)?(?:request)?error|mongoservererror|mongodb.*error|sqlite3? error|mysql2? error|ORA-\d{5}|SQLSTATE/i;
+const DB_ERROR_RE = /sql syntax|you have an error in your sql|unterminated quoted string|syntax error at or near|pg::|postgres(?:ql)? error|prisma(?:client)?(?:known)?(?:request)?error|mongoservererror|mongodb.*error|sqlite3? error|mysql2? error|SqliteError|SQLITE_ERROR|ORA-\d{5}|SQLSTATE/i;
 
 type ProbeResult = { status: number; text: string; headers: Headers };
 interface CorpusEntry { url: string; status: number; body: string; headers: Headers }

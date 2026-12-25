@@ -141,6 +141,16 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
+export interface UrlFinding {
+  category: string; title: string; severity: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW"; cwe: string;
+  method: string; endpoint: string; param: string; payload: string; evidence: string; fix: string;
+}
+export interface UrlScanJob {
+  id: string; url: string; status: "RUNNING" | "DONE" | "FAILED"; startedAt: string; finishedAt?: string;
+  progress: { sent: number; budget: number; probesInBank: number; routes: number };
+  findings: UrlFinding[]; notes: string[]; error?: string;
+}
+
 export const api = {
   base: API_BASE,
   health: () => req<{ ok: boolean; ai: string; model: string }>("/health"),
@@ -163,6 +173,11 @@ export const api = {
     req<{ keyId: string; key: string; keyMasked: string; status: KeyStatus; targetUrl: string }>("/api/scans/external", {
       method: "POST", body: JSON.stringify({ targetUrl }),
     }),
+  urlScanStart: (url: string, confirmAuthorized: boolean) =>
+    req<{ id: string; status: string; url: string }>("/api/url-scan", {
+      method: "POST", body: JSON.stringify({ url, confirmAuthorized }),
+    }),
+  urlScanStatus: (id: string) => req<UrlScanJob>(`/api/url-scan/${encodeURIComponent(id)}`),
   verifyScan: (keyId: string) =>
     req<{ keyId: string; key: string; verifyOf: string; onlyTypes: string[]; targetUrl: string; status: KeyStatus }>(`/api/scans/${encodeURIComponent(keyId)}/verify`, { method: "POST", body: "{}" }),
   createGitHubPR: (args: { repo: string; token: string; files: { path: string; content: string }[]; title?: string }) =>

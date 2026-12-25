@@ -17,6 +17,7 @@ import { decryptSecret, encryptSecret, exchangeOAuthCode, getBearerUserId, hashP
 import { passiveHeaderAudit } from "./passive.js";
 import { scanGitHubRepo } from "./repo-scanner.js";
 import { runScanner } from "./scanner.js";
+import { runUrlScan, type UrlScanJob } from "./url-scanner.js";
 import { ATTACK_CATALOG, catalogCoverage } from "./attack-catalog.js";
 import { envAllowsPrivateTargets } from "./ssrf.js";
 import type {
@@ -633,6 +634,54 @@ app.post("/api/scans/:keyId/verify", requireAuth, rateLimit(10), async (req: Aut
   scans.set(row.id, { keyId: row.id, status: "SCANNING", steps: freshSteps(), logs: [], report: null });
   void withScanSlot(scans.get(row.id), () => runExternalScan(row.id, report.targetUrl, { routes: report.discoveredEndpoints, onlyTypes, verifyOf: originalId, providerSuffix: "verify-fix re-scan" }));
   return res.status(202).json({ keyId: row.id, key: secret, verifyOf: originalId, onlyTypes, targetUrl: report.targetUrl, status: "SCANNING" as KeyStatus });
+});
+
+/**
+ * URL scanner: crawl + wordlist discovery, then the payload bank (~1100 variants)
+ * against every live parameter. Only confirmed findings are returned.
+ * Requires an explicit per-scan authorization flag, the SSRF guard, and an auth'd user.
+ */
+const URL_SCAN_BUDGET = 8000;
+const URL_SCAN_DEADLINE_MS = 10 * 60_000;
+const urlScanJobs = new Map<string, UrlScanJob>();
+
+app.post("/api/url-scan", requireAuth, rateLimit(5), async (req: AuthenticatedRequest, res) => {
+  const parsed = normalizeTargetUrl(typeof req.body?.url === "string" ? req.body.url : "");
+  if (!parsed || !["http:", "https:"].includes(parsed.protocol)) {
+    return res.status(400).json({ error: "Enter a valid http/https URL, e.g. https://app.example.com" });
+  }
+  if (req.body?.confirmAuthorized !== true) {
+    return res.status(400).json({ error: "Confirm that you own this site or have written permission to test it." });
+  }
+  try {
+    await assertPublicTarget(parsed.toString(), envAllowsPrivateTargets());
+  } catch (e) {
+    return res.status(403).json({ error: e instanceof Error ? e.message : "Target blocked by SSRF guard" });
+  }
+  const running = [...urlScanJobs.values()].filter((j) => j.ownerId === (req.userId ?? null) && j.status === "RUNNING").length;
+  if (running >= 2) return res.status(429).json({ error: "You already have 2 scans running. Wait for one to finish." });
+
+  const id = randomUUID();
+  const job: UrlScanJob = {
+    id, ownerId: req.userId ?? null, url: parsed.toString(), status: "RUNNING", startedAt: new Date().toISOString(),
+    progress: { sent: 0, budget: URL_SCAN_BUDGET, probesInBank: 0, routes: 0 }, findings: [], notes: [],
+  };
+  urlScanJobs.set(id, job);
+  void runUrlScan(job, { budget: URL_SCAN_BUDGET, deadlineMs: URL_SCAN_DEADLINE_MS, concurrency: 8 })
+    .then(() => { job.status = "DONE"; job.finishedAt = new Date().toISOString(); })
+    .catch((err) => {
+      job.status = "FAILED";
+      job.error = err instanceof Error ? err.message : String(err);
+      job.finishedAt = new Date().toISOString();
+    });
+  return res.status(202).json({ id, status: "RUNNING", url: job.url });
+});
+
+app.get("/api/url-scan/:id", requireAuth, async (req: AuthenticatedRequest, res) => {
+  const job = urlScanJobs.get(String(req.params.id));
+  if (!job) return res.status(404).json({ error: "Scan not found" });
+  if (job.ownerId && job.ownerId !== req.userId) return res.status(403).json({ error: "Forbidden: this scan belongs to another user" });
+  return res.json(job);
 });
 
 /** Dynamic trust badge — public SVG, safe to embed anywhere. */
