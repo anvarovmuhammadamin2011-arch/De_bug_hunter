@@ -1944,7 +1944,16 @@ function scanStartError(e: unknown, fallback: string): string {
 }
 
 export default function App() {
-  const [route, setRoute] = useState<Route>(() => parseRoute());
+  const [route, setRoute] = useState<Route>(() => {
+    const initial = parseRoute();
+    // A saved session should not be dropped back on the marketing page after a reload.
+    const signedIn = Boolean(getToken() && localStorage.getItem("dh_user"));
+    if (signedIn && (initial.name === "landing" || initial.name === "auth")) {
+      window.history.replaceState({}, "", "/dashboard");
+      return { name: "dashboard" };
+    }
+    return initial;
+  });
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
   const [user, setUser] = useState<{ id: string; email: string; name: string | null } | null>(() => {
@@ -1988,6 +1997,21 @@ export default function App() {
       window.history.replaceState({}, "", window.location.pathname);
     }).catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Confirm a restored session with the server. A rejected token is cleared by the api layer (dh:unauthorized).
+  useEffect(() => {
+    if (!getToken()) return;
+    void api.me().then((r) => {
+      if (r.user) {
+        setUser(r.user);
+        try { localStorage.setItem("dh_user", JSON.stringify(r.user)); } catch { /* noop */ }
+      } else {
+        setToken(null);
+        try { localStorage.removeItem("dh_user"); } catch { /* noop */ }
+        setUser(null);
+      }
+    }).catch(() => undefined);
   }, []);
 
   const [, setLangTick] = useState<Lang>(() => getLang());
