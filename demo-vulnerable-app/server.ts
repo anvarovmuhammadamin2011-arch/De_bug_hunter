@@ -41,6 +41,7 @@ const PORT = Number(process.env.DEMO_PORT || 4001);
 const SERVER_URL = process.env.DH_SERVER_URL || "http://127.0.0.1:4000";
 
 async function resolveApiKey(): Promise<string | null> {
+  if (process.env.DH_NO_SDK === "1") return null; // started by the dashboard's site-scanner demo
   if (process.env.DH_API_KEY) return process.env.DH_API_KEY;
   try {
     const res = await fetch(`${SERVER_URL}/api/keys/generate`, {

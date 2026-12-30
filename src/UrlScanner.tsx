@@ -65,7 +65,7 @@ function FindingCard({ f }: { f: UrlFinding }) {
   );
 }
 
-export function UrlScanner() {
+export function UrlScanner({ request, onRequestHandled }: { request?: { url: string; seq: number } | null; onRequestHandled?: () => void }) {
   const [url, setUrl] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [job, setJob] = useState<UrlScanJob | null>(null);
@@ -131,13 +131,13 @@ export function UrlScanner() {
     } catch { /* clipboard blocked: the text is still selectable */ }
   };
 
-  const start = async () => {
+  const startScan = async (target: string, approved: boolean) => {
     setError(null);
-    if (!url.trim()) { setError("Avval sayt manzilini kiriting, masalan https://app.example.com"); return; }
-    if (!confirmed) { setError("Davom etishdan oldin tasdiqlang: bu sayt sizniki yoki sizda yozma ruxsat bor."); return; }
+    if (!target.trim()) { setError("Avval sayt manzilini kiriting, masalan https://app.example.com"); return; }
+    if (!approved) { setError("Davom etishdan oldin tasdiqlang: bu sayt sizniki yoki sizda yozma ruxsat bor."); return; }
     setBusy(true);
     try {
-      const started = await api.urlScanStart(url.trim(), true);
+      const started = await api.urlScanStart(target.trim(), true);
       setJob({
         id: started.id, url: started.url, status: "QUEUED", startedAt: new Date().toISOString(),
         progress: { sent: 0, budget: 0, probesInBank: 0, routes: 0 }, findings: [], notes: [],
@@ -148,6 +148,18 @@ export function UrlScanner() {
       setBusy(false);
     }
   };
+
+  const start = () => startScan(url, confirmed);
+
+  // An outside request (demo app, repo live URL) fills the form and starts the scan once.
+  useEffect(() => {
+    if (!request) return;
+    setUrl(request.url);
+    setConfirmed(true);
+    void startScan(request.url, true);
+    onRequestHandled?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [request?.seq]);
 
   const downloadReport = async (id: string) => {
     const res = await fetch(`${api.base}/api/url-scan/${encodeURIComponent(id)}/report.md`, {

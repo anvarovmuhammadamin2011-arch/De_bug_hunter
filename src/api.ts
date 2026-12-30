@@ -214,7 +214,7 @@ export const api = {
       method: "POST", body: JSON.stringify({ targetUrl }),
     }),
   runDemoScan: (projectName: string) =>
-    req<{ keyId: string; key: string; keyMasked: string; baseUrl: string; demoPort: number; status: KeyStatus }>("/api/demo/run-scan", {
+    req<{ baseUrl: string; demoPort: number; status: string; note?: string }>("/api/demo/run-scan", {
       method: "POST", body: JSON.stringify({ projectName }),
     }),
 };

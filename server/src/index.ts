@@ -880,6 +880,9 @@ app.post("/api/github/scan", requireAuth, rateLimit(5), async (req: Authenticate
       if (!["http:", "https:"].includes(u.protocol)) return res.status(400).json({ error: "liveUrl must be an http(s) URL" });
       liveUrl = u.toString();
       await assertPublicTarget(liveUrl, envAllowsPrivateTargets());
+      if (!(await ownsTargetHost(req.userId, new URL(liveUrl).hostname))) {
+        return res.status(403).json({ error: notOwnedError(new URL(liveUrl).hostname) });
+      }
     } catch (e) {
       return res.status(400).json({ error: e instanceof Error ? e.message : "Invalid liveUrl" });
     }
@@ -1172,9 +1175,8 @@ app.post("/api/scans/passive", requireAuth, async (req: AuthenticatedRequest, re
  * automatically when its scan completes.
  */
 app.post("/api/demo/run-scan", requireAuth, async (req: AuthenticatedRequest, res) => {
-  const projectName = typeof req.body?.projectName === "string" && req.body.projectName.trim()
-    ? req.body.projectName : "demo-vulnerable-app";
-  const { auditKey: row, secret } = await generateAuditKey(projectName, req.userId ?? null);
+  // No SDK key: the demo is scanned by the site scanner (POST /api/url-scan), not by the legacy SDK handshake.
+  const row = { id: randomUUID() };
   const port = await findFreePort(Math.max(4200, PORT + 100));
   const here = dirname(fileURLToPath(import.meta.url));
   const root = join(here, "..", "..");
@@ -1182,11 +1184,11 @@ app.post("/api/demo/run-scan", requireAuth, async (req: AuthenticatedRequest, re
 
   const env = {
     ...process.env,
-    DH_API_KEY: secret,
+    DH_NO_SDK: "1",
     DH_SERVER_URL: `http://127.0.0.1:${PORT}`,
     DEMO_PORT: String(port),
   };
-  console.log(`[demo] spawning vulnerable app on :${port} with key ${maskKey(secret)}`);
+  console.log(`[demo] spawning vulnerable app on :${port} (site-scanner mode, no SDK key)`);
   // Shell-free spawn via node --import tsx: robust on paths containing spaces (e.g. "Ai bug hunter").
   const child = spawn(process.execPath, ["--import", "tsx", demoEntry], {
     cwd: root, env, stdio: ["ignore", "pipe", "pipe"],
@@ -1205,9 +1207,8 @@ app.post("/api/demo/run-scan", requireAuth, async (req: AuthenticatedRequest, re
     return res.status(500).json({ error: `Demo app did not become healthy on port ${port}. Check backend logs.` });
   }
   return res.status(202).json({
-    keyId: row.id, key: secret, keyMasked: maskKey(secret),
-    baseUrl: `http://127.0.0.1:${port}`, demoPort: port, status: "SCANNING" as KeyStatus,
-    note: "Demo app is starting; its SDK will handshake in ~2s, then the real scanner probes it. Poll /api/scans/:keyId/status.",
+    baseUrl: `http://127.0.0.1:${port}`, demoPort: port, status: "RUNNING" as const,
+    note: "Demo app is up. Scan baseUrl with POST /api/url-scan.",
   });
 });
 

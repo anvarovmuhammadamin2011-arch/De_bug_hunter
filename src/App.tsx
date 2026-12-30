@@ -611,6 +611,8 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
   const [busy, setBusy] = useState(false);
   const [attackInfo, setAttackInfo] = useState<{ total: number; active: number; passive: number; manual: number } | null>(null);
   const [selectedRepo, setSelectedRepo] = useState("");
+  // Request for the site scanner from the demo button or a repo's live URL (consumed once).
+  const [scanRequest, setScanRequest] = useState<{ url: string; seq: number } | null>(null);
   const [ciPlainToken, setCiPlainToken] = useState<string | null>(null);
   const [ciBusy, setCiBusy] = useState(false);
   const termRef = useRef<HTMLDivElement>(null);
@@ -728,15 +730,9 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
     setBusy(true);
     try {
       const r = await api.runDemoScan(project.trim() || "demo-vulnerable-app");
-      setGenerated({
-        id: r.keyId, key: r.key, status: r.status, projectName: project.trim() || "demo-vulnerable-app",
-        createdAt: new Date().toISOString(),
-        integration: { install: "", code: "", note: "" },
-      });
-      setActiveKeyId(r.keyId);
-      setScan(null);
-      toast(`Demo app spawned on :${r.demoPort} — SDK handshake in ~2s, real probes running`);
-      await loadKeys();
+      setScanRequest({ url: r.baseUrl, seq: Date.now() });
+      setTab("scan");
+      toast(`Demo ilova :${r.demoPort} da ishga tushdi — haqiqiy skaner ishlamoqda`);
     } catch (e) {
       toast(e instanceof Error ? e.message : "Demo scan failed to start");
     } finally { setBusy(false); }
@@ -769,12 +765,13 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
     if (liveUrl) setGhLiveUrls((prev) => ({ ...prev, [repo.fullName]: liveUrl }));
     setGhBusyRepo(repo.fullName);
     try {
-      const r = await api.githubScan(repo.fullName, liveUrl || undefined);
+      const r = await api.githubScan(repo.fullName);
       setGenerated(null);
       setActiveKeyId(r.keyId);
       setScan(null);
       setProject(repo.name);
-      toast(`To'liq tekshiruv boshlandi: ${repo.fullName}${liveUrl ? " + jonli DAST" : " (faqat statik kod)"} — monitor'da kuzating`);
+      toast(`Statik kod tekshiruvi boshlandi: ${repo.fullName}${liveUrl ? " · jonli sayt skaneri ishga tushdi" : ""}`);
+      if (liveUrl) setScanRequest({ url: liveUrl, seq: Date.now() });
       await loadKeys();
       requestAnimationFrame(() => document.querySelector(".dh-monitor-anchor")?.scrollIntoView({ behavior: "smooth", block: "start" }));
     } catch (e) {
@@ -967,7 +964,7 @@ x-webhook-id: evt_… (idempotent)
                   <p className="mt-2.5 text-xs text-[#94A3B8] leading-relaxed">Har bir tekshiruvda shu ilovaning o‘zi (crawl qilingan endpointlari bilan birga) barcha mavjud attack’lar bilan uriladi — qaysi texnika tasdiqlansa, hisobotda <span className="font-mono font-bold text-red-500">#ID</span> bilan chiqadi, qolganlari “Passed checks” ga tushadi.</p>
 
                   {/* Rejim: link orqali / repo orqali */}
-                  <UrlScanner />
+                  <UrlScanner request={scanRequest} onRequestHandled={() => setScanRequest(null)} />
                   <h2 className="mt-8 text-xs font-bold uppercase tracking-wide text-[#94A3B8]">GitHub repo orqali tekshiruv</h2>
                   <section className="mt-3 bg-white border border-[#E2E8F0] rounded-2xl p-5 sm:p-6">
                       <div className="mt-5">
