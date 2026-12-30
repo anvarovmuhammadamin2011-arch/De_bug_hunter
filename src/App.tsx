@@ -609,9 +609,6 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
   const [activeKeyId, setActiveKeyId] = useState<string | null>(null);
   const [scan, setScan] = useState<ScanStatus | null>(null);
   const [busy, setBusy] = useState(false);
-  const [passiveUrl, setPassiveUrl] = useState("");
-  const [externalUrl, setExternalUrl] = useState("");
-  const [scanMode, setScanMode] = useState<"link" | "repo">("link");
   const [attackInfo, setAttackInfo] = useState<{ total: number; active: number; passive: number; manual: number } | null>(null);
   const [selectedRepo, setSelectedRepo] = useState("");
   const [ciPlainToken, setCiPlainToken] = useState<string | null>(null);
@@ -758,47 +755,7 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
     } catch { return null; }
   };
 
-  const runPassive = async (override?: string) => {
-    if (backendOnline === false) { toast(`Backend offline — run: npm run server`); return; }
-    const url = normalizeUrl(override ?? passiveUrl);
-    if (!url) { toast("URL noto'g'ri — host yoki to'liq link kiriting (masalan: example.com)"); return; }
-    setPassiveUrl(url);
-    setBusy(true);
-    try {
-      const r = await api.passiveScan(url);
-      setGenerated({
-        id: r.keyId, key: r.key, status: r.status, projectName: `${new URL(r.targetUrl).hostname} (passive audit)`,
-        createdAt: new Date().toISOString(), integration: { install: "", code: "", note: "" },
-      });
-      setActiveKeyId(r.keyId);
-      setScan(null);
-      toast("Passive audit started — one GET request, headers only");
-      await loadKeys();
-    } catch (e) {
-      toast(scanStartError(e, "Passive audit failed to start"));
-    } finally { setBusy(false); }
-  };
 
-  const runExternal = async () => {
-    if (backendOnline === false) { toast(`Backend offline — run: npm run server`); return; }
-    const url = normalizeUrl(externalUrl);
-    if (!url) { toast("URL noto'g'ri — host yoki to'liq link kiriting (masalan: example.com)"); return; }
-    setExternalUrl(url);
-    setBusy(true);
-    try {
-      const r = await api.externalScan(url);
-      setGenerated({
-        id: r.keyId, key: r.key, status: r.status, projectName: `${new URL(r.targetUrl).hostname} (external DAST)`,
-        createdAt: new Date().toISOString(), integration: { install: "", code: "", note: "" },
-      });
-      setActiveKeyId(r.keyId);
-      setScan(null);
-      toast("To'liq tekshiruv boshlandi — crawl + barcha 120 attack shu ilovaga ishlatilmoqda");
-      await loadKeys();
-    } catch (e) {
-      toast(scanStartError(e, "External scan failed to start"));
-    } finally { setBusy(false); }
-  };
 
   // "Mening loyihalarim" → "Loyihani tekshirish": to'liq tekshiruv shu
   // ilovaning o'zida bajariladi — kalit olish, SDK qo'shish, clone qilish
@@ -821,7 +778,7 @@ function Dashboard({ go, toast, user }: { go: (p: string) => void; toast: (m: st
       await loadKeys();
       requestAnimationFrame(() => document.querySelector(".dh-monitor-anchor")?.scrollIntoView({ behavior: "smooth", block: "start" }));
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Tekshiruv boshlanmadi");
+      toast(scanStartError(e, "Tekshiruv boshlanmadi"));
     } finally { setGhBusyRepo(null); }
   };
 
@@ -985,7 +942,7 @@ x-webhook-id: evt_… (idempotent)
               <div className="flex flex-wrap items-end justify-between gap-3">
                 <div>
                   <h1 className="text-2xl sm:text-[28px] font-extrabold tracking-tight">{tab === "history" ? t('dash_history') : tab === "scan" ? "Tekshiruv" : t('dash_title')}</h1>
-                  <p className="text-sm text-[#475569] mt-1">{tab === "history" ? "Straight from SQLite via GET /api/keys — burned keys stay burned, reports stay forever." : tab === "scan" ? "Link orqali yoki repo orqali — ilovangizning o'zi to'liq 120 ta attack bilan jonli tekshiriladi (topilganlari #ID bilan hisobotda chiqadi)." : "Mint a real one-time key, attach the SDK to your app (or run the demo target), and watch live HTTP probes hit it."}</p>
+                  <p className="text-sm text-[#475569] mt-1">{tab === "history" ? "Straight from SQLite via GET /api/keys — burned keys stay burned, reports stay forever." : tab === "scan" ? "Domeningizni tasdiqlang, so‘ng saytni haqiqiy hujumlar bilan tekshiring. Pastda GitHub repo tekshiruvi ham bor." : "Mint a real one-time key, attach the SDK to your app (or run the demo target), and watch live HTTP probes hit it."}</p>
                 </div>
                 <StatusPill tone={backendOnline ? "green" : "red"}>{backendOnline === null ? "checking backend…" : backendOnline ? `backend online · ${aiInfo}` : "backend offline"}</StatusPill>
               </div>
@@ -1011,27 +968,8 @@ x-webhook-id: evt_… (idempotent)
 
                   {/* Rejim: link orqali / repo orqali */}
                   <UrlScanner />
-                  <h2 className="mt-8 text-xs font-bold uppercase tracking-wide text-[#94A3B8]">Tezkor tekshiruv: link yoki repo</h2>
+                  <h2 className="mt-8 text-xs font-bold uppercase tracking-wide text-[#94A3B8]">GitHub repo orqali tekshiruv</h2>
                   <section className="mt-3 bg-white border border-[#E2E8F0] rounded-2xl p-5 sm:p-6">
-                    <div className="grid grid-cols-2 gap-1.5 p-1.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl max-w-md">
-                      <button onClick={() => setScanMode("link")} className={`text-sm font-semibold px-3 py-2 rounded-lg flex items-center justify-center gap-2 ${scanMode === "link" ? "bg-white text-[#2563EB] border border-[#BFDBFE] shadow-sm" : "text-[#475569]"}`}><Globe size={15} /> Link orqali</button>
-                      <button onClick={() => setScanMode("repo")} className={`text-sm font-semibold px-3 py-2 rounded-lg flex items-center justify-center gap-2 ${scanMode === "repo" ? "bg-white text-[#2563EB] border border-[#BFDBFE] shadow-sm" : "text-[#475569]"}`}><GitPullRequest size={15} /> Repo orqali</button>
-                    </div>
-
-                    {scanMode === "link" ? (
-                      <div className="mt-5">
-                        <label className="block">
-                          <span className="text-xs font-bold tracking-wide text-[#0F172A]">ILOVA LINKI</span>
-                          <input value={externalUrl} onChange={(e) => setExternalUrl(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void runExternal(); }} placeholder="example.com yoki https://sizning-ilovangiz.uz" className="mt-1.5 w-full font-mono text-sm bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl px-3.5 py-3 outline-none focus:border-[#2563EB] focus:bg-white focus:ring-2 focus:ring-[#2563EB]/15 transition" />
-                        </label>
-                        <p className="mt-1.5 text-xs text-[#94A3B8]">Sxema yozmasangiz ham bo‘ladi — <span className="font-mono">example.com</span> avtomatik <span className="font-mono">https://example.com</span> ga aylanadi, <span className="font-mono">localhost:3000</span> esa http bilan ishlaydi{externalUrl.trim() && normalizeUrl(externalUrl) ? <> · joriy maqsad: <span className="font-mono text-[#2563EB]">{normalizeUrl(externalUrl)}</span></> : null}.</p>
-                        <div className="mt-3.5 flex flex-col sm:flex-row flex-wrap gap-2.5">
-                          <button onClick={() => void runExternal()} disabled={busy || backendOnline === false} className="inline-flex items-center justify-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-40 text-white text-sm font-semibold px-5 py-3 rounded-xl"><Play size={16} /> To‘liq tekshiruv — 120 attack</button>
-                          <button onClick={() => { const u = normalizeUrl(externalUrl); if (!u) { toast("Avval link kiriting"); return; } setPassiveUrl(u); void runPassive(u); }} disabled={busy || backendOnline === false} className="inline-flex items-center justify-center gap-2 bg-white border border-[#2563EB] text-[#2563EB] hover:bg-[#EFF6FF] disabled:opacity-40 text-sm font-semibold px-4 py-3 rounded-xl"><ShieldCheck size={15} /> Faqat passiv (headerlar)</button>
-                        </div>
-                        <p className="mt-2.5 text-xs text-[#94A3B8] leading-relaxed">To‘liq tekshiruv: sayt crawl qilinadi, endpointlar topiladi va o‘sha ilovaga barcha attack’lar (SQLi, XSS, SSRF, IDOR, upload, XXE, JWT, GraphQL…) yuboriladi. Faqat o‘z ilovangiz yoki ataylab zaif playgroundlarda ishlating — topilma bo‘lsa hisobot <b>History</b> da chiqadi.</p>
-                      </div>
-                    ) : (
                       <div className="mt-5">
                         {!ghConnected ? (
                           <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 flex flex-col sm:flex-row sm:items-center gap-3">
@@ -1070,7 +1008,6 @@ x-webhook-id: evt_… (idempotent)
                           </>
                         )}
                       </div>
-                    )}
                   </section>
 
                   {/* Jonli holat shu bo'limda ham ko'rinadi (monitor Overview'da) */}
@@ -1205,8 +1142,8 @@ x-webhook-id: evt_… (idempotent)
 
                     <div className="mt-4 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] p-4 flex flex-col sm:flex-row sm:items-center gap-3">
                       <div className="flex-1">
-                        <div className="text-sm font-bold flex items-center gap-2 text-[#1D4ED8]"><ScanSearch size={15} /> Link yoki repo orqali tekshiruv</div>
-                        <p className="mt-1 text-xs text-[#475569] leading-relaxed">Ilovangiz linkini kiriting yoki GitHub repoingizni tanlang — o‘sha ilovaning o‘zi to‘liq 120 ta attack bilan jonli tekshiriladi. Qisqa header-audit ham shu yerda.</p>
+                        <div className="text-sm font-bold flex items-center gap-2 text-[#1D4ED8]"><ScanSearch size={15} /> Sayt xavfsizlik skaneri</div>
+                        <p className="mt-1 text-xs text-[#475569] leading-relaxed">Domenni tasdiqlang, so‘ng saytni haqiqiy hujumlar bilan skanerlang. Faqat tasdiqlangan zaifliklar chiqariladi.</p>
                       </div>
                       <button onClick={() => setTab("scan")} className="shrink-0 inline-flex items-center justify-center gap-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold px-4 py-2.5 rounded-xl"><ScanSearch size={15} /> Tekshiruvga o‘tish</button>
                     </div>
